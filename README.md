@@ -49,7 +49,7 @@ play.cpp                Standalone dungeon play binary (JSON stdin/stdout)
 channelboard.cpp/hpp    Channel framework integration (BoardRules)
 proto/                  Protobuf definitions for channel state
 rpc-stubs/              JSON-RPC stub definitions
-tests/                  Unit tests (301 tests)
+tests/                  Unit tests (317 tests)
 devnet/                 Local development scripts
 docs/                   Setup guide, security docs, segment lifecycle
 ```
@@ -207,7 +207,7 @@ with the reason in a GSP log line the player never sees.
 `getcurrentstate` therefore carries a `version` object (`rules.hpp`):
 
 ```json
-"version": { "rules": 1, "banking": 4 }
+"version": { "rules": 2, "banking": 4 }
 ```
 
 - **`rules`** covers everything the REPLAY depends on: draws, actions, seed
