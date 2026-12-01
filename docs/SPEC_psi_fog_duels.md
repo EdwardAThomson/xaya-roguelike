@@ -3,8 +3,9 @@
 _Status: **draft** 2026-10-02. Phase 1 of `STRATEGY_psi_fog_of_war.md`
 ("duel PvP in a 2-party channel"), which is Phase 4b of
 `SPEC_multiplayer_pvp.md`. Sequenced after the minimal Phase 5 of
-`PLAN_after_4a.md` (duel spawn separation and the multi-tile travel action),
-which it builds on and must not be merged ahead of. Nothing here is built._
+`PLAN_after_4a.md` (duel spawn separation and the multi-tile travel action,
+PR #17), whose code it builds on: the build (section 12) starts once that
+is merged. Nothing here is built._
 
 A Phase 4a duel is played with public positions: every round reveals both
 actions, so each client runs the whole shared simulation. This document
@@ -64,8 +65,12 @@ So a fog duel has to change three things at once:
   `dx*dx + dy*dy <= SIGHT_RADIUS*SIGHT_RADIUS` and the Bresenham line from p
   to q, OR the Bresenham line from q to p, has no wall tile strictly between
   its endpoints. `SIGHT_RADIUS` is 8, the radius the frontend already
-  renders. The "or" makes `Sees` symmetric by construction, which the
-  protocol depends on (section 4). It is integer-only, so it can live in
+  renders. In engine terms it is
+  `HasLineOfSight(p, q) || HasLineOfSight(q, p)` plus the radius check,
+  reusing the existing Bresenham walk (which skips both endpoints). The
+  "or" makes `Sees` symmetric by construction, which the protocol depends
+  on (section 4); `HasLineOfSight` alone is not, since the two directions
+  of a Bresenham line can pass through different tiles. It is integer-only, so it can live in
   both engines byte-identically. Two consequences used below: a tile always
   sees itself, and two adjacent tiles (including diagonally) always see each
   other, because there is no tile strictly between them.
@@ -77,9 +82,9 @@ So a fog duel has to change three things at once:
   round is therefore a function of the replayed state; nobody declares it.
 - **Opening.** The message in which a duellist reveals the actions and
   salts of every hidden round since its last opening (section 5).
-- **`N_TRAVEL`.** The most tiles one action can move a player: the cap on
-  the multi-tile travel action of the minimal Phase 5, or 1 if that action
-  does not exist.
+- **`N_TRAVEL`.** The most tiles one action can move a player:
+  `TRAVEL_MAX_STEPS` = 8, the cap on the travel action of the minimal
+  Phase 5 (SPEC_multiplayer_pvp section 2e).
 
 ## 3. Rounds
 
@@ -477,10 +482,13 @@ into the first flight entirely; sampling contact at fewer sub-steps.
   round, fog duels want a larger spacing, or a placement that puts the two
   out of line of sight. That is a playtesting call, best made together with
   the Phase 5 spacing.
-- **The travel action's open-round rules come from Phase 5.** This spec
-  only adds the hidden-round behaviour. If Phase 5's "stops when the
-  opponent comes into view" is defined over a different sight rule, it
-  should adopt `Sees` so that the two modes agree on what "in view" means.
+- **Travel's "in view" in a fog duel.** Phase 5 stops a travel when the
+  opponent is in view by `HasLineOfSight` from the traveller, which is one
+  direction of `Sees`. In a fog duel the opponent stop uses `Sees`
+  instead, so that "in view" means the same thing to the travel action, to
+  the round mode and to the PSI query. Co-op, solo and 4a duels keep the
+  Phase 5 rule unchanged. The other Phase 5 stops (a monster in view, a
+  ground item underfoot) cannot fire in a clean arena.
 - **psi-demo and PSI_Cpp are outside this project.** The frontend half
   needs `EdwardAThomson/psi-demo` (the protocol-parity JS implementation)
   vendored or added as a dependency, and the PSI vectors need PSI_Cpp. Both
@@ -489,3 +497,50 @@ into the first flight entirely; sampling contact at fewer sub-steps.
   about which side learns the result needs answering from them.
 - **`SIGHT_RADIUS` and `N_TRAVEL` are consensus.** Changing either after
   launch is a `RULES_VERSION` bump, and the padding size follows from both.
+
+## 12. Build order
+
+Each step is testable on its own, and the parity vectors gate the
+consensus steps, as in SPEC_multiplayer_pvp section 13. Work on a branch
+(`pvp-fog` in both repositories), merged to `main` only when a fog duel is
+playable end to end.
+
+0. **Prerequisites.** PR #17 (minimal Phase 5) merged. `psi-demo` and
+   PSI_Cpp added to the project's sources. Section 4c answered from
+   PSI_Cpp: whether one exchange gives both sides the result, or the
+   exchange runs in both directions.
+1. **Schema and moves.** `visits.fog`; `fog` on `v`, accepted only with
+   `mode: "duel"`; exposed by `listvisits` and `getvisitinfo`. A visit
+   without the flag is byte-identical to today, so this step needs no
+   rules bump on its own.
+2. **Engine, both sides byte-identical.** `Sees` and `SIGHT_RADIUS`; the
+   clean-arena switch; the round mode; the hidden-round step rules
+   (lockstep sub-steps, the cut at `k*`, the same-tile rule, the
+   no-draw assertion); travel's opponent stop on `Sees` in fog duels.
+   One `RULES_VERSION` bump with a history line in `rules.hpp`.
+3. **Parity vectors** (section 10, all but the PSI-flight one) before
+   anything is wired up, reproduced by the frontend's `npm test`.
+4. **Settlement.** `ApplySettlementBody` in fog mode, with GSP tests for a
+   fought-out fog duel, a concession from a hidden round, and an
+   abandonment settle during a hidden stretch.
+5. **PSI module, frontend.** Element and padding strings, `psiSeed`, the
+   exchange ported from `psi-demo`, the intersection and `k*`, and the
+   byte-level audit. Its flights pinned against PSI_Cpp (the last
+   section 10 vector).
+6. **Transport.** The PSI flight and opening message kinds, or the same
+   two as action types; the relay stays a dumb pipe.
+7. **Runner.** The hidden-round path (commit with the first flight, apply
+   own action, read `k*`, cut, open, fill in the log), checkpoints only at
+   openings with the same-`n` heartbeat between them, the audit on every
+   opening and the refusal to sign after a failed one, and transcript
+   retention.
+8. **Convergence test.** Two runners over the in-memory relay, as
+   `coop_test`: an honest pair that hunts, meets and fights, and a liar
+   for each section 7 case that the honest runner must catch at the
+   opening.
+9. **UI.** A fog toggle on the host dialog and in the lobby; the player's
+   own view drawn from `Sees`; the opponent drawn only in contact, with a
+   last-seen marker otherwise; the round phase in the sidebar.
+10. **End to end.** A two-browser fog duel in the Playwright suite (hunt,
+    contact, fight; and a stall in a hidden stretch resolved by
+    abandonment), and a fog duel in `devnet/smoke_test.py`.
