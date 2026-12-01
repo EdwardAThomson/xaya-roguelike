@@ -54,8 +54,22 @@ namespace rog
  *      a client that does not implement them would have its settlement
  *      rejected after the player had already played the run.  Solo and
  *      co-op placement are untouched, as is participant 0 in a duel.
+ *   3  Fog duels (SPEC_psi_fog_duels.md).  A duel visit may carry
+ *      `visits.fog`, and the replay of one differs from a 4a duel in four
+ *      ways: the arena spawns no monsters and no ground items; participant
+ *      1 is placed on the first tile of the spacing walk that participant
+ *      0 does not see; a round that starts with the duellists out of
+ *      sight of each other (the symmetric `Sees`, SIGHT_RADIUS 8) is
+ *      hidden, and its moves and travels are walked in lockstep sub-steps
+ *      and cut at the first one with contact instead of being applied in
+ *      canonical order; and travel's opponent stop uses `Sees`.  The log
+ *      format, the commitment preimage and every encoding are unchanged,
+ *      and a visit without the flag replays exactly as under version 2,
+ *      so no existing vector moves.  The bump is still required: a
+ *      version 2 client can JOIN a fog duel it has no rules for, and
+ *      would play a run this GSP rejects.
  */
-constexpr int RULES_VERSION = 2;
+constexpr int RULES_VERSION = 3;
 
 /**
  * History:

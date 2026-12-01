@@ -149,6 +149,9 @@ def DuelSpec (gsp, visitId, saltSeed):
     "seed": v["seed"], "depth": v["depth"], "visit_id": visitId,
     "constraints": Constraints (seg), "salt_seed": saltSeed,
     "players": players,
+    # A fog duel is replayed under different rules (SPEC_psi_fog_duels.md),
+    # so the tool has to fight it under them too.
+    "fog": bool (v.get ("fog", False)),
   }
   return spec, names
 

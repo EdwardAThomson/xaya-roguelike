@@ -118,7 +118,9 @@ protected:
   /**
    * Hosts a run on `seg`.  `mode` is "coop" or "duel" and `stake` the gold
    * each side of a duel antes (0 outside a duel); see
-   * SPEC_multiplayer_pvp.md section 1.
+   * SPEC_multiplayer_pvp.md section 1.  `fog` is true only for a fog duel
+   * (SPEC_psi_fog_duels.md section 2); the parser never passes it with
+   * any other mode.
    */
   virtual void ProcessVisit (const std::string& name,
                               const SegmentKey& seg,
@@ -127,7 +129,8 @@ protected:
                               const std::string& mode,
                               int64_t stake,
                               int64_t minStake,
-                              const std::vector<int64_t>& stakeItems) = 0;
+                              const std::vector<int64_t>& stakeItems,
+                              bool fog) = 0;
   /**
    * `stake` is what THIS joiner escrows.  Duel stakes need not match: the
    * host sets a floor (`min_stake`), not a price, so a weaker player can

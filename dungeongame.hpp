@@ -185,6 +185,14 @@ public:
   static constexpr int TRAVEL_VIEW_RADIUS = 8;
 
   /**
+   * How far a duellist sees in a fog duel (SPEC_psi_fog_duels.md section
+   * 2), Euclidean and compared squared.  Consensus: the round mode, the
+   * hidden-round contact cut and the fog spawn rule all read it, and the
+   * client's PSI padding size follows from it.
+   */
+  static constexpr int SIGHT_RADIUS = 8;
+
+  /**
    * Everything one participant carries into a run.  The stats passed in
    * are ALREADY effective (base + entry-equipped bonuses).
    */
@@ -292,6 +300,38 @@ private:
 
   /** Deaths so far, for PlayerState::deathSeq.  */
   int deathCounter = 0;
+
+  /* ---- Fog duel state (all inert unless `fog`) ------------------------- */
+
+  /** A fog duel (SPEC_psi_fog_duels.md): a duel with a clean arena, in
+      which a round that starts with the duellists out of sight of each
+      other is played hidden.  Fixed for the run.  */
+  bool fog = false;
+
+  /** Whether the current round is hidden (fog spec section 2): decided
+      from the positions at the start of the round, never declared.  */
+  bool roundHidden = false;
+
+  /** A hidden round's movement actions, held back until both are in so
+      they can be walked in lockstep (fog spec section 3b).  */
+  std::vector<Action> hiddenMoves;
+  std::vector<char> hiddenPending;
+
+  /** Decides the mode of the round that is about to start.  */
+  void BeginRound ();
+
+  /** Walks a hidden round's held-back movement in lockstep, cuts it at
+      the first sub-step with contact and applies the same-tile rule.  */
+  void ResolveHiddenRound ();
+
+  /** In bounds and not a wall: all a hidden-round step can depend on,
+      since the arena is clean and the opponent is out of reach.  */
+  bool TerrainWalkable (int x, int y) const;
+
+  /** The fog half of PlaceAlongWayIn: the first free floor tile, in the
+      same breadth-first order, at least `target` steps from the anchor
+      that no earlier participant sees.  False if there is none.  */
+  bool PlaceOutOfSight (int i, int ax, int ay, int target);
 
   /** The decided duel winner's canonical index, or -1 while undecided.
       Latched the first time at most one participant is active, so a
@@ -402,12 +442,14 @@ private:
   /** CreateMulti and CreateDuel: the mode is needed before placement.  */
   static DungeonGame Build (const std::string& seed, int depth,
                             const std::vector<PlayerSetup>& setups,
-                            const std::vector<Gate>& constraints, Mode mode);
+                            const std::vector<Gate>& constraints, Mode mode,
+                            bool fog = false);
 
 public:
 
   DungeonGame ()
-      : players (1), roundCommits (1), roundSalts (1)
+      : players (1), roundCommits (1), roundSalts (1),
+        hiddenMoves (1), hiddenPending (1, 0)
   {}
 
   /**
@@ -459,7 +501,8 @@ public:
   static DungeonGame CreateDuel (const std::string& seed, int depth,
                                   const std::vector<PlayerSetup>& setups,
                                   int64_t visitId,
-                                  const std::vector<Gate>& constraints = {});
+                                  const std::vector<Gate>& constraints = {},
+                                  bool fog = false);
 
   /**
    * Replays a duel's merged log (commit, reveal and action entries) on a
@@ -470,7 +513,8 @@ public:
                                   const std::vector<PlayerSetup>& setups,
                                   int64_t visitId,
                                   const std::vector<LoggedAction>& actions,
-                                  const std::vector<Gate>& constraints = {});
+                                  const std::vector<Gate>& constraints = {},
+                                  bool fog = false);
 
   /**
    * Processes one action by participant `actor`.  Returns false (turn not
@@ -500,6 +544,30 @@ public:
   int GetRoundIndex () const { return roundIndex; }
   int GetPvpDamage (int i) const { return players[i].pvpDamage; }
   int GetDeathSeq (int i) const { return players[i].deathSeq; }
+
+  /* Fog duel accessors (SPEC_psi_fog_duels.md).  */
+  bool IsFog () const { return fog; }
+  bool IsRoundHidden () const { return roundHidden; }
+
+  /**
+   * Symmetric sight between two tiles (fog spec section 2): within
+   * SIGHT_RADIUS, and the Bresenham line in one direction OR the other
+   * has no wall strictly between its ends.  Integer-only.  A tile sees
+   * itself, and adjacent tiles always see each other.
+   */
+  bool Sees (int x1, int y1, int x2, int y2) const;
+
+  /**
+   * Where participant `actor` would stand after each of the
+   * TRAVEL_MAX_STEPS sub-steps of a hidden round if it took `action`,
+   * with no cut applied (fog spec section 3b): entry k-1 is the position
+   * after sub-step k.  A function of the terrain and the actor alone, so
+   * a client can compute its own walk without knowing the opponent's;
+   * the replay cuts both walks at the first sub-step with contact.  A
+   * non-move action, or a move whose first step is blocked, holds still.
+   */
+  std::vector<std::pair<int, int>> HiddenWalk (int actor,
+                                               const Action& action) const;
 
   /**
    * The duel's winner by canonical index, or -1 while it is still

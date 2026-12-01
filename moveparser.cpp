@@ -556,6 +556,26 @@ MoveParser::HandleVisit (const std::string& name, const Json::Value& op)
       return;
     }
 
+  /* Fog of war (SPEC_psi_fog_duels.md section 2).  Absent is an open duel
+     or a co-op run, which is exactly the behaviour every existing visit
+     had.  Only a duel can be fogged: in co-op there is nobody to hide
+     from.  */
+  bool fog = false;
+  if (op.isMember ("fog"))
+    {
+      if (!op["fog"].isBool ())
+        {
+          LOG (WARNING) << "Visit move has a non-boolean fog: " << op;
+          return;
+        }
+      fog = op["fog"].asBool ();
+    }
+  if (mode != "duel" && fog)
+    {
+      LOG (WARNING) << "Visit move asks for fog outside a duel: " << op;
+      return;
+    }
+
   if (!PlayerExists (db, name))
     {
       LOG (WARNING) << "Player " << name << " not registered";
@@ -674,7 +694,7 @@ MoveParser::HandleVisit (const std::string& name, const Json::Value& op)
 
   ProcessVisit (name, target, dir,
                 hasSettlement ? op["settlement"] : Json::Value (),
-                mode, stake, minStake, stakeItems);
+                mode, stake, minStake, stakeItems, fog);
 }
 
 /**

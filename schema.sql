@@ -123,7 +123,13 @@ CREATE TABLE IF NOT EXISTS `visits` (
   -- participant their own stake (spec section 12.5).
   `stake`          INTEGER NOT NULL DEFAULT 0,
   `min_stake`      INTEGER NOT NULL DEFAULT 0,
-  `pot`            INTEGER NOT NULL DEFAULT 0
+  `pot`            INTEGER NOT NULL DEFAULT 0,
+  -- 1 for a fog duel (SPEC_psi_fog_duels.md section 2): a duel opened with
+  -- `"fog": true` on `v`, in which each side sees the other only in sight.
+  -- Fixed for the visit's life, so whether a run is fogged is committed
+  -- on-chain state and never either player's claim.  0 for every co-op
+  -- visit and every 4a duel.
+  `fog`            INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS `visits_by_status`

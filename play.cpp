@@ -421,6 +421,11 @@ RunDuel (int argc, char** argv)
   const int64_t visitId = spec.get ("visit_id", 1).asInt64 ();
   const std::string saltSeed = spec.get ("salt_seed", seed).asString ();
   const int maxRounds = spec.get ("max_rounds", 300).asInt ();
+  /* A fog duel (SPEC_psi_fog_duels.md): same tool, same policy.  The
+     policy reads both positions, which no real duellist could in a
+     hidden round; that is fine for producing a log the GSP must accept,
+     which is all this is for.  */
+  const bool fog = spec.get ("fog", false).asBool ();
 
   std::vector<rog::Gate> constraints;
   for (const auto& g : spec["constraints"])
@@ -459,7 +464,7 @@ RunDuel (int argc, char** argv)
     }
 
   auto game = rog::DungeonGame::CreateDuel (seed, depth, setups, visitId,
-                                            constraints);
+                                            constraints, fog);
   std::vector<rog::LoggedAction> log;
 
   auto salt = [&] (const int t, const int i)
@@ -538,7 +543,8 @@ RunDuel (int argc, char** argv)
   /* The GSP settles from the log alone, so make sure it lands where the
      live run did before handing it out.  */
   const auto replay = rog::DungeonGame::ReplayDuel (seed, depth, setups,
-                                                    visitId, log, constraints);
+                                                    visitId, log, constraints,
+                                                    fog);
   if (replay.GetMergedLog ().size () != log.size ()
         || replay.GetDuelWinner () != game.GetDuelWinner ())
     {

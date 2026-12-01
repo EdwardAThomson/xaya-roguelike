@@ -464,6 +464,21 @@ MoveProcessor::VisitMode (const int64_t visitId)
   return mode;
 }
 
+bool
+MoveProcessor::VisitFog (const int64_t visitId)
+{
+  sqlite3_stmt* stmt;
+  sqlite3_prepare_v2 (db,
+    "SELECT `fog` FROM `visits` WHERE `id` = ?1",
+    -1, &stmt, nullptr);
+  sqlite3_bind_int64 (stmt, 1, visitId);
+  bool fog = false;
+  if (sqlite3_step (stmt) == SQLITE_ROW)
+    fog = sqlite3_column_int64 (stmt, 0) != 0;
+  sqlite3_finalize (stmt);
+  return fog;
+}
+
 int64_t
 MoveProcessor::VisitStake (const int64_t visitId)
 {
@@ -1236,7 +1251,8 @@ MoveProcessor::ProcessVisit (const std::string& name,
                               const std::string& mode,
                               const int64_t stake,
                               const int64_t minStake,
-                              const std::vector<int64_t>& stakeItems)
+                              const std::vector<int64_t>& stakeItems,
+                              const bool fog)
 {
   /* Hosting is a gate-walk that waits: settle the run the host is walking
      out of (if any) before opening the door.  A survived settlement leaves
@@ -1278,14 +1294,15 @@ MoveProcessor::ProcessVisit (const std::string& name,
      them.  */
   DeductItemStake (name, visId, items);
 
-  /* Create a new visit to this segment.  A duel records its mode and its
-     escrow on the visit row, so hostility and the pot are committed
-     on-chain rather than claimed by either side (spec section 1).  */
+  /* Create a new visit to this segment.  A duel records its mode, its
+     escrow and whether it is fogged on the visit row, so hostility, the
+     pot and the fog are committed on-chain rather than claimed by either
+     side (spec section 1; SPEC_psi_fog_duels.md section 2).  */
   sqlite3_prepare_v2 (db,
     "INSERT INTO `visits`"
     " (`id`, `segment_x`, `segment_y`, `initiator`, `created_height`,"
-    "  `mode`, `stake`, `min_stake`, `pot`)"
-    " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    "  `mode`, `stake`, `min_stake`, `pot`, `fog`)"
+    " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     -1, &stmt, nullptr);
   sqlite3_bind_int64 (stmt, 1, visId);
   sqlite3_bind_int64 (stmt, 2, seg.x);
@@ -1296,6 +1313,7 @@ MoveProcessor::ProcessVisit (const std::string& name,
   sqlite3_bind_int64 (stmt, 7, mode == "duel" ? stake : 0);
   sqlite3_bind_int64 (stmt, 8, mode == "duel" ? minStake : 0);
   sqlite3_bind_int64 (stmt, 9, mode == "duel" ? stake : 0);
+  sqlite3_bind_int64 (stmt, 10, duel && fog ? 1 : 0);
   sqlite3_step (stmt);
   sqlite3_finalize (stmt);
 
@@ -1871,7 +1889,7 @@ MoveProcessor::ProcessSettle (const std::string& name,
      participant absent (spec section 11), then the solo suffix.  */
   auto game = isDuel
       ? DungeonGame::ReplayDuel (seed, segDepth, setups, visitId, prefix,
-                                  constraints)
+                                  constraints, VisitFog (visitId))
       : DungeonGame::ReplayMulti (seed, segDepth, setups, prefix,
                                    constraints);
   if (solo && game.GetMergedLog ().size () == prefix.size ())

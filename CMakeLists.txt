@@ -145,6 +145,7 @@ add_executable (roguelike_tests
   tests/gate_traversal_tests.cpp
   tests/coop_parity_tests.cpp
   tests/duel_parity_tests.cpp
+  tests/fog_parity_tests.cpp
   tests/duel_tests.cpp
   tests/compact_actions_tests.cpp
   tests/travel_tests.cpp

@@ -170,14 +170,151 @@ DungeonGame::TravelInterrupted (const int actor) const
     if (m.alive && inView (m.x, m.y))
       return true;
 
-  /* An ally in view is company, not an interruption.  */
+  /* An ally in view is company, not an interruption.  In a fog duel "in
+     view" is the symmetric Sees, so that it means the same thing here, to
+     the round mode and to the clients' PSI query (fog spec section 11).  */
   if (mode == Mode::Duel)
     for (size_t i = 0; i < players.size (); i++)
       if (static_cast<int> (i) != actor && IsActive (i)
-            && inView (players[i].x, players[i].y))
+            && (fog ? Sees (p.x, p.y, players[i].x, players[i].y)
+                    : inView (players[i].x, players[i].y)))
         return true;
 
   return false;
+}
+
+bool
+DungeonGame::Sees (const int x1, const int y1,
+                    const int x2, const int y2) const
+{
+  const int dx = x2 - x1;
+  const int dy = y2 - y1;
+  if (dx * dx + dy * dy > SIGHT_RADIUS * SIGHT_RADIUS)
+    return false;
+  /* One Bresenham direction can pass through different tiles from the
+     other, so either counts: that is what makes this symmetric.  */
+  return HasLineOfSight (x1, y1, x2, y2) || HasLineOfSight (x2, y2, x1, y1);
+}
+
+bool
+DungeonGame::TerrainWalkable (const int x, const int y) const
+{
+  if (x < 0 || x >= Dungeon::WIDTH || y < 0 || y >= Dungeon::HEIGHT)
+    return false;
+  return dungeon.GetTile (x, y) != Tile::Wall;
+}
+
+std::vector<std::pair<int, int>>
+DungeonGame::HiddenWalk (const int actor, const Action& action) const
+{
+  int x = players[actor].x;
+  int y = players[actor].y;
+
+  /* How many sub-steps the action still wants to take: a move takes one,
+     a travel up to all of them, anything else none.  A blocked step ends
+     the walk, and a blocked FIRST step means the action was never
+     applicable, which a duel plays as a wait: both are "hold still".  */
+  int steps = 0;
+  const bool validDir = action.dx >= -1 && action.dx <= 1
+                          && action.dy >= -1 && action.dy <= 1
+                          && (action.dx != 0 || action.dy != 0);
+  if (validDir && action.type == Action::Type::Move)
+    steps = 1;
+  else if (validDir && action.type == Action::Type::Travel)
+    steps = TRAVEL_MAX_STEPS;
+
+  std::vector<std::pair<int, int>> walk;
+  walk.reserve (TRAVEL_MAX_STEPS);
+  for (int k = 0; k < TRAVEL_MAX_STEPS; k++)
+    {
+      if (k < steps)
+        {
+          const int nx = x + action.dx;
+          const int ny = y + action.dy;
+          if (TerrainWalkable (nx, ny))
+            {
+              x = nx;
+              y = ny;
+            }
+          else
+            steps = 0;
+        }
+      walk.emplace_back (x, y);
+    }
+  return walk;
+}
+
+void
+DungeonGame::BeginRound ()
+{
+  roundHidden = fog && players.size () == 2
+                  && IsActive (0) && IsActive (1)
+                  && !Sees (players[0].x, players[0].y,
+                            players[1].x, players[1].y);
+  std::fill (hiddenPending.begin (), hiddenPending.end (), 0);
+}
+
+void
+DungeonGame::ResolveHiddenRound ()
+{
+  /* Both duellists walk in lockstep, not in canonical order (fog spec
+     section 3b): what matters is whether they came into sight during the
+     round, and that must not depend on who is listed first.  */
+  std::vector<std::pair<int, int>> walk[2];
+  for (int i = 0; i < 2; i++)
+    {
+      if (hiddenPending[i])
+        walk[i] = HiddenWalk (i, hiddenMoves[i]);
+      else
+        walk[i].assign (TRAVEL_MAX_STEPS,
+                        std::make_pair (players[i].x, players[i].y));
+    }
+
+  const std::pair<int, int> start[2] = {
+    {players[0].x, players[0].y},
+    {players[1].x, players[1].y},
+  };
+  auto at = [&] (const int i, const int k)
+    {
+      return k == 0 ? start[i] : walk[i][k - 1];
+    };
+
+  /* k* is the first sub-step after which they are in contact.  Both stop
+     there, whatever their actions had left.  */
+  int last = TRAVEL_MAX_STEPS;
+  bool contact = false;
+  for (int k = 1; k <= TRAVEL_MAX_STEPS; k++)
+    {
+      const auto a = at (0, k);
+      const auto b = at (1, k);
+      if (Sees (a.first, a.second, b.first, b.second))
+        {
+          last = k;
+          contact = true;
+          break;
+        }
+    }
+
+  auto pos0 = at (0, last);
+  auto pos1 = at (1, last);
+
+  /* Two duellists who were not in contact a sub-step ago are at least two
+     tiles apart, so they can only meet on one tile by both stepping onto
+     it.  Whoever stepped onto it stays where it was instead, participant
+     1 if both did; that tile is free for the same reason.  */
+  if (contact && pos0 == pos1)
+    {
+      if (at (1, last) != at (1, last - 1))
+        pos1 = at (1, last - 1);
+      else
+        pos0 = at (0, last - 1);
+    }
+
+  players[0].x = pos0.first;
+  players[0].y = pos0.second;
+  players[1].x = pos1.first;
+  players[1].y = pos1.second;
+  std::fill (hiddenPending.begin (), hiddenPending.end (), 0);
 }
 
 int
@@ -481,6 +618,12 @@ bool
 DungeonGame::PlaceAlongWayIn (const int i, const int ax, const int ay,
                                const int target)
 {
+  /* A fog duel wants its duellists out of sight of each other from the
+     first round (fog spec section 2, "Fog spawn").  Only when the anchor's area has
+     no such tile does it fall back to the plain spacing below.  */
+  if (fog && PlaceOutOfSight (i, ax, ay, target))
+    return true;
+
   /* Breadth-first over walkable floor from the anchor, 8-connected because
      moves are, with neighbours visited dy-major then dx-minor so the order
      is fixed.  Gate tiles neither pass nor qualify: standing on one is a
@@ -541,6 +684,61 @@ DungeonGame::PlaceAlongWayIn (const int i, const int ax, const int ay,
   return true;
 }
 
+bool
+DungeonGame::PlaceOutOfSight (const int i, const int ax, const int ay,
+                               const int target)
+{
+  /* The same breadth-first walk as PlaceAlongWayIn, in the same order,
+     but carried on past `target` until it dequeues a tile that qualifies:
+     floor, free, at least `target` steps in, and seen by no participant
+     placed before this one.  */
+  std::vector<int> dist (Dungeon::WIDTH * Dungeon::HEIGHT, -1);
+  std::vector<std::pair<int, int>> queue;
+  queue.emplace_back (ax, ay);
+  dist[ay * Dungeon::WIDTH + ax] = 0;
+
+  for (size_t head = 0; head < queue.size (); head++)
+    {
+      const auto [x, y] = queue[head];
+      const int d = dist[y * Dungeon::WIDTH + x];
+
+      if (d >= target && dungeon.GetTile (x, y) == Tile::Floor)
+        {
+          bool ok = true;
+          for (int j = 0; j < i && ok; j++)
+            if ((players[j].x == x && players[j].y == y)
+                  || Sees (players[j].x, players[j].y, x, y))
+              ok = false;
+          if (ok)
+            {
+              players[i].x = x;
+              players[i].y = y;
+              return true;
+            }
+        }
+
+      for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+          {
+            if (dx == 0 && dy == 0)
+              continue;
+            const int nx = x + dx;
+            const int ny = y + dy;
+            if (nx < 0 || nx >= Dungeon::WIDTH
+                || ny < 0 || ny >= Dungeon::HEIGHT)
+              continue;
+            if (dungeon.GetTile (nx, ny) != Tile::Floor)
+              continue;
+            if (dist[ny * Dungeon::WIDTH + nx] != -1)
+              continue;
+            dist[ny * Dungeon::WIDTH + nx] = d + 1;
+            queue.emplace_back (nx, ny);
+          }
+    }
+
+  return false;
+}
+
 /* ************************************************************************** */
 
 DungeonGame
@@ -572,12 +770,15 @@ DungeonGame::CreateMulti (const std::string& seed, const int depth,
 DungeonGame
 DungeonGame::Build (const std::string& seed, const int depth,
                      const std::vector<PlayerSetup>& setups,
-                     const std::vector<Gate>& constraints, const Mode mode)
+                     const std::vector<Gate>& constraints, const Mode mode,
+                     const bool fog)
 {
   DungeonGame game;
   game.depth = depth;
-  /* Set before placement: a duel places its participants differently.  */
+  /* Set before placement: a duel places its participants differently,
+     and a fog duel differently again.  */
   game.mode = mode;
+  game.fog = fog;
   game.players.assign (setups.size (), PlayerState ());
 
   for (size_t i = 0; i < setups.size (); i++)
@@ -606,6 +807,8 @@ DungeonGame::Build (const std::string& seed, const int depth,
   game.curTurn = 0;
   game.roundCommits.assign (setups.size (), std::string ());
   game.roundSalts.assign (setups.size (), std::string ());
+  game.hiddenMoves.assign (setups.size (), Action ());
+  game.hiddenPending.assign (setups.size (), 0);
 
   /* Seed the RNG from the dungeon seed (FNV-1a - cross-language).  */
   game.rng = std::mt19937 (
@@ -622,23 +825,31 @@ DungeonGame::Build (const std::string& seed, const int depth,
   for (size_t i = 0; i < setups.size (); i++)
     game.PlacePlayer (i, setups[i].entryDir);
 
-  /* Spawn monsters (away from players).  */
-  game.monsters = SpawnMonsters (game.dungeon, depth, game.rng);
+  /* A fog duel is fought in a clean arena: no monsters and no ground
+     items (fog spec section 2).  Either would make one client's world
+     depend on where the hidden opponent is.  Skipping the spawns moves
+     the RNG stream, which is harmless because a duel reseeds before every
+     round's actions.  */
+  if (!fog)
+    {
+      /* Spawn monsters (away from players).  */
+      game.monsters = SpawnMonsters (game.dungeon, depth, game.rng);
 
-  /* Remove any monster that spawned on or near any participant.  */
-  game.monsters.erase (
-    std::remove_if (game.monsters.begin (), game.monsters.end (),
-      [&game] (const Monster& m)
-        {
-          for (const auto& p : game.players)
-            if (ManhattanDist (m.x, m.y, p.x, p.y) < 5)
-              return true;
-          return false;
-        }),
-    game.monsters.end ());
+      /* Remove any monster that spawned on or near any participant.  */
+      game.monsters.erase (
+        std::remove_if (game.monsters.begin (), game.monsters.end (),
+          [&game] (const Monster& m)
+            {
+              for (const auto& p : game.players)
+                if (ManhattanDist (m.x, m.y, p.x, p.y) < 5)
+                  return true;
+              return false;
+            }),
+        game.monsters.end ());
 
-  /* Spawn ground items.  */
-  game.SpawnGroundItems ();
+      /* Spawn ground items.  */
+      game.SpawnGroundItems ();
+    }
 
   /* Add each participant's starting potions to their session loot.  */
   for (size_t i = 0; i < setups.size (); i++)
@@ -691,15 +902,18 @@ DungeonGame
 DungeonGame::CreateDuel (const std::string& seed, const int depth,
                           const std::vector<PlayerSetup>& setups,
                           const int64_t visitId,
-                          const std::vector<Gate>& constraints)
+                          const std::vector<Gate>& constraints,
+                          const bool fog)
 {
   /* The arena is an ordinary segment: same dungeon, same monsters, same
      ground items (spec section 8).  Only the spawn spacing (section 2d)
-     and the round protocol differ, and round 0 opens on its commit step.  */
-  auto game = Build (seed, depth, setups, constraints, Mode::Duel);
+     and the round protocol differ, and round 0 opens on its commit step.
+     A fog duel clears the arena and spawns out of sight (Build).  */
+  auto game = Build (seed, depth, setups, constraints, Mode::Duel, fog);
   game.duelVisitId = visitId;
   game.phase = Phase::Commit;
   game.roundIndex = 0;
+  game.BeginRound ();
   return game;
 }
 
@@ -708,9 +922,10 @@ DungeonGame::ReplayDuel (const std::string& seed, const int depth,
                           const std::vector<PlayerSetup>& setups,
                           const int64_t visitId,
                           const std::vector<LoggedAction>& actions,
-                          const std::vector<Gate>& constraints)
+                          const std::vector<Gate>& constraints,
+                          const bool fog)
 {
-  auto game = CreateDuel (seed, depth, setups, visitId, constraints);
+  auto game = CreateDuel (seed, depth, setups, visitId, constraints, fog);
 
   for (const auto& la : actions)
     {
@@ -797,6 +1012,19 @@ DungeonGame::ProcessAction (const int actor, const Action& action)
            reach that conclusion from public data, and the log still
            records what was committed to, so the commitment above keeps
            verifying.  */
+        /* A hidden round's movement is held back and walked in lockstep
+           once both actions are in (fog spec section 3b).  Everything
+           else touches only its own player and takes effect now, before
+           sub-step 1; that includes a gate exit, which concedes on the
+           spot exactly as in an open round.  */
+        if (roundHidden && (action.type == Action::Type::Move
+                              || action.type == Action::Type::Travel))
+          {
+            hiddenMoves[actor] = action;
+            hiddenPending[actor] = 1;
+            break;
+          }
+
         if (!ApplyActionEffects (actor, action))
           {
             Action wait;
@@ -849,7 +1077,12 @@ DungeonGame::ProcessAction (const int actor, const Action& action)
       return true;
     }
 
-  /* Round over: the monsters take their pass -- they treat both
+  /* Round over.  A hidden round's movement happens now, both walks at
+     once.  */
+  if (roundHidden)
+    ResolveHiddenRound ();
+
+  /* The monsters take their pass -- they treat both
      duellists as targets (spec section 8) -- and only then is the duel
      re-examined, so a pass that kills both plays out in full and is
      resolved by death order.  */
@@ -862,6 +1095,7 @@ DungeonGame::ProcessAction (const int actor, const Action& action)
   phase = Phase::Commit;
   std::fill (roundCommits.begin (), roundCommits.end (), std::string ());
   std::fill (roundSalts.begin (), roundSalts.end (), std::string ());
+  BeginRound ();
   const int first = FirstActive ();
   curTurn = first == -1 ? 0 : first;
   return true;
