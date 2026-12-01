@@ -85,8 +85,9 @@ def stakedDuel (e, gsp, log):
   the stake left them (SPEC_multiplayer_pvp.md sections 5, 5a and 7).
 
   Both duellists walk in from the hub through the west gate of the
-  confirmed segment (1, 0), so they spawn next to each other and the fight
-  starts at once."""
+  confirmed segment (1, 0); the second spawns 8 steps further in (spawn
+  spacing, SPEC_multiplayer_pvp.md section 2d), so the fight tool closes
+  that gap before they trade blows."""
   arena = {"x": 1, "y": 0}
 
   def move (name, data):
