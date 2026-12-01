@@ -2,7 +2,7 @@
 
 _Status: adopted and implemented end to end (Phases 1 and 2). Backend merged
 to `main` from the `coop-engine` branch (engine, settlement, reward pools;
-301 tests in the suite today, duels included); frontend mirror
+317 tests in the suite today, duels included); frontend mirror
 (`session.ts`, `settle.ts`), transport (`net/coop.ts` with the devnet proxy
 relay as the first `CoopTransport`), lobby and settle UI.
 The section 9 parity fixtures are pinned on both sides
@@ -216,7 +216,8 @@ index:
 
 - `i` is the canonical participant index (section 1). All other fields are
   exactly the solo encoding (`move`, `pickup`, `use`, `gate`, `wait`,
-  `equip`, `unequip`).
+  `equip`, `unequip`, and since Phase 5 `travel` with `dx`/`dy`, see
+  `SPEC_multiplayer_pvp.md` section 2e).
 - The whole array may instead be the compact string of
   `STRATEGY_action_proofs.md` (entries `<i>:<code>...`, run-length `*n`);
   the GSP expands it before hashing or replaying, so the canonical lines
