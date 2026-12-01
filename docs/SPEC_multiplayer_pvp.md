@@ -1,6 +1,7 @@
 # SPEC: 1v1 duels (PvP), Phase 4
 
-_Status: **adopted** 2026-09-15. Phase 4a's BACKEND is implemented: schema,
+_Status: **adopted** 2026-09-15; **Phase 4a shipped** 2026-12-01. The
+backend implements the schema,
 moves and escrow, the engine (commit/reveal rounds, per-round reseed,
 player-vs-player combat, concession, death ordering), settlement, and the
 cross-language parity vectors. The frontend half -- `combat.ts`, the duel
@@ -10,8 +11,10 @@ vectors in `tests/duel_parity_tests.cpp` byte-for-byte, so a duel is
 playable. Both halves are merged to `main` (2026-09-19, item stakes
 2026-10-01), the two-browser Playwright run passes both scenarios (a
 fought-out duel and a stall resolved by abandonment), and both suites run
-together are green. Left before 4a reads as shipped: a duel-flavoured
-devnet smoke pass (`docs/PVP_4a_checklist.md` item 19). Written as the Phase 0 of Phase 4 in ROADMAP.md, the way
+together are green. The devnet smoke and adversarial tests fight, cheat
+and settle a staked duel against a real chain, and the e2e checks that
+staked items change hands (`docs/PVP_4a_checklist.md` items 19 and 20).
+Written as the Phase 0 of Phase 4 in ROADMAP.md, the way
 `SPEC_multiplayer_coop.md` preceded the co-op code. Every question that was open in the draft is
 answered in section 12, so the consensus-critical parts (sections 2, 3, 4
 and 6) are frozen and can be built against. Section 13 is the build order.

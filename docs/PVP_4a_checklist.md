@@ -12,13 +12,13 @@ duel; C is housekeeping; D is the long pole. Tick items as they land and
 record decisions in the log at the bottom, so a later reader sees what was
 chosen and why rather than rediscovering it.
 
-Status: **21 of 23 done** (2026-10-02). Duels are on `main` in both repos
+Status: **22 of 23 done; 4a shipped** (2026-12-01). Duels are on `main` in both repos
 and playable end to end: the two-browser Playwright run passes both
 scenarios (frontend `ae482b0`, stall fixed in `5400d46`), and both suites
 were run together and are green (301 `ctest` tests at backend `9d11d13`,
 `npm test` at frontend `dad9164`). Item 9 is moot now the work is merged.
-Left: ticking 4a now the duel-flavoured devnet pass (19) has passed
-(20), and item 22, which moved into the engine batch.
+The devnet pass (19) passed and 4a is ticked (20). Left: item 22, which
+moved into the engine batch.
 
 ---
 
@@ -410,12 +410,14 @@ Frontend repo: `~/Projects/xaya-roguelike-frontend/`.
       other side's consent on file, then settles honestly. Both passed on
       a devnet built from `devnet/deploy/Dockerfile`'s pinned stack.
 
-- [ ] **20. Update ROADMAP and the spec status line.** Tick 4a, and change
+- [x] **20. Update ROADMAP and the spec status line.** Tick 4a, and change
       the spec's status from "backend implemented, frontend not" to
       adopted-and-shipped, the way the co-op spec reads now. PARTLY DONE
       (2026-10-01): ROADMAP and the spec status now say the duel is built
       and tested on both sides with only item 19 outstanding; tick 4a and
-      write "shipped" once item 19 passes.
+      write "shipped" once item 19 passes. DONE (2026-12-01): 4a ticked
+      in ROADMAP and the spec reads shipped, after item 19 (backend #18)
+      and the staked-item e2e checks (frontend #15) both merged.
 
 ---
 

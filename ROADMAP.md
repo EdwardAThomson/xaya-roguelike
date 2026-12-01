@@ -73,8 +73,7 @@ playable end to end (`coop-engine` for Phases 1 and 2, now merged).
         gold stakes in escrow, concession, and refusal-to-reveal resolved
         by the existing abandonment machinery. Every question answered in
         its section 12; section 13 is the build order
-  - [ ] 4a: duels with public positions. **Built and merged on both
-        sides; two checks left.** Backend: schema and stake escrow, the
+  - [x] 4a: duels with public positions. **Shipped 2026-12-01.** Backend: schema and stake escrow, the
         commit/reveal round protocol with its per-round reseed,
         player-vs-player combat, concession and death ordering, settlement
         (winner takes the pot, loser takes the death outcome, a staller
@@ -91,11 +90,12 @@ playable end to end (`coop-engine` for Phases 1 and 2, now merged).
         byte-for-byte, both suites are green together (2026-10-01), and the
         two-browser Playwright run (`npm run duel`) passes both the
         fought-out and the stall scenario, with `duel:evil` and headless
-        duel bots alongside. **Remaining:** a duel-flavoured devnet smoke
-        pass (the Python devnet tools do not exercise duels yet), and an
-        e2e assertion that staked items change hands plus the stake cheats
-        in `duel:evil`. Tracked in `docs/PVP_4a_checklist.md` and
-        `docs/PVP_item_staking_checklist.md`
+        duel bots alongside. The last two checks landed 2026-12-01: the
+        devnet smoke test fights and settles a gold-and-item staked duel and
+        `adversarial_test.py` tries the duel settlement cheats (backend
+        #18), and `npm run duel` asserts the staked rows change hands while
+        `duel:evil` tries the stake cheats (frontend #15). History in
+        `docs/PVP_4a_checklist.md` and `docs/PVP_item_staking_checklist.md`
   - [ ] 4b: fog of war between duelists (PSI, `STRATEGY_psi_fog_of_war.md`),
         deliberately deferred until 4a has proved the duel mechanics
   - [ ] 4c: duels above 1v1 (a 4-way free-for-all, or 2v2 teams). Blocked
