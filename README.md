@@ -93,7 +93,7 @@ The devnet scripts start a full local stack: Anvil (EVM node) + Xaya X (bridge) 
 # Prerequisites: Foundry (anvil), Xaya X (xayax-eth), Python xayax package
 source ~/Explore/xayax/.venv/bin/activate
 
-# Run smoke tests (starts stack, runs 7 tests, tears down)
+# Run smoke tests (starts stack, runs 9 tests ending in a staked duel and a fog duel, tears down)
 python3 devnet/smoke_test.py
 
 # Run persistent devnet with move proxy for frontend development
@@ -165,7 +165,12 @@ of a run to do it, and `{"mode": "duel", "stake": G}` to make it a 1v1
 duel with G gold of yours in escrow; an optional `stake_items` array of
 bag rowids stakes items too, each worth `value` times quantity; an optional
 `min_stake` no greater than the host's total (gold plus items) sets the
-least a challenger may put up, and defaults to that total), `j` (join
+least a challenger may put up, and defaults to that total; an optional
+boolean `fog`, accepted as `true` only with `"mode": "duel"`, opens a fog
+duel (`docs/SPEC_psi_fog_duels.md`), stored on the visit and shown as
+`fog` by `listvisits` and `getvisitinfo`; the GSP replays it under the
+fog rules, with a clean arena and hidden rounds, while the client side
+that plays one is not built yet), `j` (join
 one you are adjacent to, same shape; the visit activates when full, and
 joining a duel escrows your own `stake` and `stake_items`, whose total must
 be affordable and at least the host's `min_stake`, the gold defaulting to
@@ -207,7 +212,7 @@ with the reason in a GSP log line the player never sees.
 `getcurrentstate` therefore carries a `version` object (`rules.hpp`):
 
 ```json
-"version": { "rules": 2, "banking": 4 }
+"version": { "rules": 3, "banking": 4 }
 ```
 
 - **`rules`** covers everything the REPLAY depends on: draws, actions, seed

@@ -6,8 +6,17 @@ _Status: **draft** 2026-10-02. Phase 1 of `STRATEGY_psi_fog_of_war.md`
 `PLAN_after_4a.md` (duel spawn separation and the multi-tile travel action,
 PR #17), whose code it builds on. That merged to `main` on 2026-12-01
 (`RULES_VERSION` 2), and section 4c's question was answered from PSI_Cpp
-the same day, so the build (section 12) can start once the spawn-spacing
-point in section 11 is decided. Nothing here is built._
+the same day. **Build steps 0 to 4 of section 12 are done on the GSP
+side** (branch `pvp-fog`, `RULES_VERSION` 3): the visit flag, the engine
+rules, the parity vectors and settlement. In the frontend the engine
+mirror reproduces the vectors and the PSI module (step 5) matches PSI_Cpp
+byte for byte. The runner plays hidden stretches (`src/net/fog.ts`) and
+a two-client convergence test with cheating peers passes (steps 6 to 8).
+The app plays one: a "Fog of war" option when hosting, the session built
+from the visit's flag, the field of view drawn from `Sees`, the opponent
+shown only as last seen while out of sight, and a two-browser run
+(`npm run duel:fog` in the frontend) that hosts, hunts, fights and
+settles a fog duel on the devnet._
 
 A Phase 4a duel is played with public positions: every round reveals both
 actions, so each client runs the whole shared simulation. This document
@@ -76,6 +85,20 @@ So a fog duel has to change three things at once:
   both engines byte-identically. Two consequences used below: a tile always
   sees itself, and two adjacent tiles (including diagonally) always see each
   other, because there is no tile strictly between them.
+- **Fog spawn.** A 4a duel puts participant 1 exactly
+  `DUEL_SPAWN_SPACING` walking steps in from its entry anchor
+  (SPEC_multiplayer_pvp section 2d). With a sight radius of 8 that tile is
+  often in view of participant 0 when both came through the same gate (in
+  213 of 800 sampled same-gate arenas), and the duel would open in
+  contact. So a fog duel carries the same breadth-first walk on, in the
+  same order, and places participant i on the first tile it dequeues that
+  is floor, at least `DUEL_SPAWN_SPACING * i` steps from the anchor, and
+  neither occupied nor seen (`Sees`) by any participant placed before it.
+  If the anchor's area holds no such tile, the 4a rule applies unchanged.
+  Participant 0 is placed exactly as in 4a. Spawn positions are public
+  either way; the point is only that round 0 is hidden. The rule
+  guarantees out of sight, not far apart: down a long straight corridor
+  it stops at 9 steps, one tile beyond the radius.
 - **In contact.** The duellists are in contact at a moment when
   `Sees(position_0, position_1)`.
 - **Open round, hidden round.** Round t is **open** if the duellists are in
@@ -121,8 +144,10 @@ draws: there are no monsters, no ground items, no combat (the duellists are
 never adjacent at the start of a hidden round, by the contact rule), and
 using or equipping a bag item draws nothing. The GSP's replay still reseeds
 at the 4a point, since it holds both salts by then; the reseed is harmless
-because no draw follows it before the next round's reseed. The engine
-asserts that a hidden round makes no draw.
+because no draw follows it before the next round's reseed. That a hidden
+round makes no draw is checked by the parity tests on both sides (the RNG
+state after its actions equals the state its reseed left), not asserted
+at run time.
 
 **Step rules (consensus).** A hidden round is played in `N_TRAVEL`
 sub-steps, k = 1 .. N_TRAVEL, by both duellists in lockstep, not in
@@ -140,6 +165,14 @@ canonical order:
   opponent is, so the check happens once both positions are known to the
   replay, and the PSI query (section 4) is how the clients learn the same
   `k*` the replay computes.
+- A step is taken if the target tile is in bounds and not a wall, and
+  nothing else: the arena is clean and the opponent is out of reach, so
+  the walk is a function of the terrain and the player's own action. A
+  move or travel whose first step is blocked is not applicable, which a
+  duel plays as a wait (SPEC_multiplayer_pvp section 2): the player holds
+  still. This uncut walk, a position after each of the `N_TRAVEL`
+  sub-steps, is what a client computes on its own (`HiddenWalk` in the
+  engine) and builds its PSI position set from.
 - If the two would occupy the same tile at k*, the one who stepped onto it
   at k* stays on its tile from sub-step k* - 1 instead (participant 1 if
   both stepped). That tile is free, because at k* - 1 they were not in
@@ -149,7 +182,11 @@ canonical order:
 - A gate exit is a concession, exactly as in 4a, and takes effect before
   sub-step 1. It ends the duel, and the conceder's client sends its opening
   at once so the duel can settle. A conceder who does not is a staller
-  (section 7), and the outcome is the same loss.
+  (section 7), and the outcome is the same loss. In the log the two
+  action entries of a round still appear in canonical order, as in 4a, so
+  a concession by participant 0 ends the log before participant 1's
+  action entry, and a concession by participant 1 follows participant
+  0's action entry, whose movement is then never walked.
 
 Why lockstep rather than canonical order: in canonical order, participant
 0's whole travel happens before participant 1 moves, so "did they come into
@@ -178,7 +215,9 @@ second run uses the mirrored sets, participant 1's sight against
 participant 0's positions. The sets, written for one direction:
 
 - Participant 0's set X_0: every pair (k, q) with k in 1 .. N_TRAVEL and q a
-  floor tile with `Sees(position_0[k], q)`.
+  tile a player can stand on (any non-wall tile: floor or gate) with
+  `Sees(position_0[k], q)`. Gate tiles must be in it, since a duellist
+  can stand on one.
 - Participant 1's set X_1: the pairs (k, position_1[k]) for k in
   1 .. N_TRAVEL. Exactly N_TRAVEL elements, always.
 
@@ -211,8 +250,16 @@ which can never equal a real element, so padding never produces a false
 match, and is a deterministic function of public data, so an audit can
 check it. X_1 needs no padding. With `N_TRAVEL` = 8 that is 1576 elements
 against 8; at PSI_Cpp's measured rate (about 5,000 cells a side in 129 ms)
-that is tens of milliseconds of crypto, and roughly 50 KB per flight for
-the large side at 32 bytes an element. With the exchange run in both
+that was estimated as tens of milliseconds of crypto and roughly 50 KB
+per flight. **Measured 2026-12-01, both are worse.** PSI_Cpp's frozen
+line format carries each 32-byte value as 43 base64url characters and a
+newline, so the tag body is 69,351 bytes and a first or second message
+about 70 KB. And in the browser the first TypeScript port
+(`@noble/curves`) takes about 2.1 s to produce one message's 1576 tags
+(about 0.9 s in Chromium), and the same again to audit one opened round.
+The tens of milliseconds hold for libsodium only: `libsodium-wrappers-sumo`
+measured about 0.095 ms an element, so about 150 ms a flight. See section
+11. With the exchange run in both
 directions (section 4c) each duellist holds one padded sight set a round,
 so each sends one flight of that size. If the relay finds that heavy, the
 lever is sampling contact at fewer sub-steps, not dropping the padding.
@@ -227,7 +274,8 @@ one per-round seed:
 psiSeed_i,t = SHA-256("rog-psi-seed-v1\n" || visitId || "\n" || t || "\n" || i || "\n" || hex(s_i))
 ```
 
-with s_i the round's salt from section 3b. So the 4a commitment, which
+with s_i the round's salt from section 3b, written as lowercase hex
+exactly as the 4a reveal entry carries it. So the 4a commitment, which
 binds the action and the salt, already binds both things PSI_Cpp's per-turn
 commitment has to bind: the input set (a function of the committed action
 and the state before the round) and the seed (a function of the salt). No
@@ -269,8 +317,8 @@ requirement on it:
   round's exchange.
 
 **PSI_Cpp's tag mode gives the result to one side only** (confirmed
-2026-12-01 against PSI_Cpp at `b7939f4`, from its docs and headers, not its
-`.cpp` files). The querier, its "Alice" role, computes the intersection in
+2026-12-01 against PSI_Cpp at `b7939f4`, first from its docs and headers
+and then from `src/psi_protocol.cpp` during the port). The querier, its "Alice" role, computes the intersection in
 `aliceFinalizeIntersectionTags`; the other side, "Bob", sends one
 membership tag per element and transforms the querier's blinded points,
 and learns nothing but the padded set size. So phase 1 runs the exchange
@@ -314,10 +362,29 @@ message 3; section 7 covers that.
 
 PSI_Cpp's C++ entry point for the querier
 (`aliceProcessBobTagMessageFromElements`) takes Bob's tag message as an
-argument, so it blinds after receiving. Message 1 needs the blinding
-before any tags have arrived; `psi-demo`'s `aliceBlindElements` already
-has that shape. The bytes must come out the same either way, and the
-PSI-flight vector (section 10) is what pins that.
+argument, but only stores it: the blinding reads the querier's elements
+and seed alone, and the tags are first read at finalisation. Verified in
+the code and by PSI_Cpp's new `psi_vectors` tool, which gets identical
+blinded bytes against an empty tag message. So blinding in message 1,
+before any tags have arrived, is sound, and the PSI-flight vectors
+(section 10) pin the bytes.
+
+**Receivers check counts (normative).** A duellist refuses, on receipt, a
+tag body that does not hold exactly `N_TRAVEL * SIGHT_CELLS` (1576) tags,
+or a blinded or transformed body that does not hold exactly `N_TRAVEL`
+(8) points, and treats the sender as a staller (section 7). Without the
+check a lying querier could send thousands of blinded points and learn
+the opponent's whole sight set in one round, to be caught only at the
+next opening. Bodies are parsed strictly: only the canonical line format
+is accepted.
+
+One thing this packing costs phase 2: PSI_Cpp's `audit.cpp` walks a
+transcript in order and rejects a direction's blinded flight that comes
+before its tags, which is exactly what message 1 does for `dir` 0. A
+transcript recorded in wire order will not pass that audit as it stands;
+either the records are reordered per direction before auditing or the
+audit is relaxed. The client's own audit (section 6) does not have the
+problem.
 
 ### 4d. What leaks
 
@@ -328,6 +395,16 @@ anyway. That "no contact" is itself information is inherent to fog of war,
 not to this protocol. Set sizes are constant, so a flight's length says
 nothing. Commit timing says when a player chose, not what, exactly as in
 4a.
+
+Two smaller leaks, both closed by the opening that follows and so
+accepted in phase 1. Padding is public, so it hides the size of a sight
+set from an honest querier only: a lying one can put padding strings in
+its own set and count the matches, the same class of lie as probing
+cells, caught at the opening. And because elements are sorted, real ones
+always precede padding, so the index of a matched tag tells the querier
+how many of the other side's real elements sort before it. Both would
+matter if a later version opened less than the full route (section 10);
+a seed-derived shuffle in place of the sort would fix the second.
 
 The opening reveals the route each player took since the last opening,
 which is more than "where are you now". In a clean arena the route carries
@@ -509,9 +586,17 @@ which is why section 10 pins PSI vectors across languages now.
 Same PARITY-line discipline as `tests/duel_parity_tests.cpp`, reproduced
 byte-for-byte by the frontend's `npm test`:
 
+The engine vectors live in `tests/fog_parity_tests.cpp` (lines
+`PARITY-FOG-SEES`, `PARITY-FOG-SPAWN`, `PARITY-FOG-WALK`, `PARITY-FOG`,
+`PARITY-FOG-ABANDON`); the settlement tests are `FogSettleTests` in
+`tests/duel_tests.cpp`.
+
 - `Sees`: the sight set from a handful of pinned tiles of the pinned dungeon
   (as a hash and a count), plus its symmetry checked over every pair of
   floor tiles of that dungeon in the C++ test.
+- The fog spawn on the pinned dungeon, and on one where the walk has to
+  carry on past the 4a tile.
+- The uncut hidden walk for a handful of actions from the spawn tiles.
 - A scripted fog duel with pinned salts: a hidden stretch with no contact,
   a travel cut at `k*` > 1, a same-tile resolution, an open round with an
   attack, and a win; the settle hash and the claims.
@@ -537,10 +622,12 @@ into the first flight entirely; sampling contact at fewer sub-steps.
 
 ## 11. Dependencies and open points
 
-- **Spawn separation is smaller than sight. OPEN, and the one decision
-  left before step 2.** The minimal Phase 5 shipped at 8 walking steps
+- **Spawn separation is smaller than sight. DECIDED 2026-12-01: the fog
+  spawn rule of section 2**, which walks participant 1 on until it is out
+  of participant 0's sight. The original concern, kept for the record:
+  the minimal Phase 5 shipped at 8 walking steps
   along the way in from the gate, and `SIGHT_RADIUS` is 8, so a fog duel
-  will usually start in contact and play its first rounds open. The protocol is correct either way; the hidden game starts when
+  would usually start in contact and play its first rounds open. The protocol is correct either way; the hidden game starts when
   someone breaks line of sight. If the hunt should start from the first
   round, fog duels want a larger spacing, or a placement that puts the two
   out of line of sight. That is a playtesting call. The Phase 5 spacing is
@@ -567,8 +654,36 @@ into the first flight entirely; sampling contact at fewer sub-steps.
   job. PSI_Cpp's `commit_reveal_spec.md` is itself draft v0.1; the context
   strings this spec leans on are marked frozen in `src/derivation.h`, but
   its serialization is still flagged as possibly moving from line-based to
-  binary, and the PSI-flight vector should not be pinned until that is
-  settled there.
+  binary. **Settled 2026-12-01: the line-based format is frozen as v1**
+  (on Xaya the GSP is not gas-metered, so size matters less than not
+  breaking a format that becomes evidence), and the PSI-flight vectors
+  are pinned against it. The freeze and the `psi_vectors` tool that emits
+  the vectors sit uncommitted on PSI_Cpp's `freeze-line-format` branch.
+- **The browser crypto was too slow as first ported. Addressed
+  2026-12-01.** On `@noble/curves`, a message took about 2.2 s to build
+  and an opened round about 2.6 s to audit. The PSI module now puts the
+  group operations behind a backend interface (`src/psi/backend.ts`) with
+  `libsodium-wrappers-sumo` 0.8.4, the library PSI_Cpp itself uses, as the
+  default once `initPsi()` has run, and `@noble` kept as a cross-checked
+  fallback. Both reproduce every PSI_Cpp vector. Measured per flight:
+  about 180 ms in node and about 260 ms in headless Chromium, with an
+  audit costing the same per opened round, so a ten-round hidden stretch
+  audits in under 3 s. The browser fetches two ES modules, about 190 KB
+  gzipped together, with the WebAssembly embedded. Still open: the work
+  runs on the page's main thread (a web worker would keep input
+  responsive during a flight), and the runner's hidden-round deadline is
+  not yet tuned to these numbers.
+- **The frontend had no runtime dependencies and no bundler.** The PSI
+  module brings two (`@noble/curves`, `@noble/hashes`, pinned exactly),
+  plus `libsodium-wrappers-sumo`, which a browser cannot resolve from bare
+  imports. Nothing in the page imports the module yet. The intended route
+  is an import map in `index.html` over a vendored copy of the pinned
+  packages (four entries: the two `@noble` prefixes, and the
+  `modules-sumo-esm` builds of `libsodium-wrappers-sumo` and
+  `libsodium-sumo`), which was checked in headless Chromium; a bundler is
+  not needed. Done: `npm run build` in the frontend copies the packages
+  into `dist/vendor/` (`tools/vendor.mjs`), `index.html` carries the map,
+  and the deploy script builds with it.
 - **`SIGHT_RADIUS` and `N_TRAVEL` are consensus.** Changing either after
   launch is a `RULES_VERSION` bump, and the padding size follows from both.
 
@@ -581,35 +696,50 @@ playable end to end.
 
 0. **Prerequisites.** PR #17 (minimal Phase 5) merged: done 2026-12-01.
    Section 4c answered from PSI_Cpp: done, the exchange runs in both
-   directions. Still to do: decide the fog spawn spacing (section 11), and
-   add `psi-demo` and PSI_Cpp to the project's sources.
-1. **Schema and moves.** `visits.fog`; `fog` on `v`, accepted only with
+   directions. Fog spawn spacing: decided (section 2). PSI_Cpp's
+   line-based wire format: frozen by decision on 2026-12-01. Still to
+   do: add `psi-demo` and PSI_Cpp to the project's sources.
+1. **Schema and moves (done).** `visits.fog`; `fog` on `v`, accepted only with
    `mode: "duel"`; exposed by `listvisits` and `getvisitinfo`. A visit
    without the flag is byte-identical to today, so this step needs no
    rules bump on its own.
-2. **Engine, both sides byte-identical.** `Sees` and `SIGHT_RADIUS`; the
+2. **Engine, both sides byte-identical (done).** `Sees` and `SIGHT_RADIUS`; the
    clean-arena switch; the round mode; the hidden-round step rules
    (lockstep sub-steps, the cut at `k*`, the same-tile rule, the
    no-draw assertion); travel's opponent stop on `Sees` in fog duels.
    One `RULES_VERSION` bump with a history line in `rules.hpp`.
-3. **Parity vectors** (section 10, all but the PSI-flight one) before
+3. **Parity vectors (done, reproduced by the frontend)** (section 10, all but the PSI-flight one) before
    anything is wired up, reproduced by the frontend's `npm test`.
-4. **Settlement.** `ApplySettlementBody` in fog mode, with GSP tests for a
+4. **Settlement (done).** `ApplySettlementBody` in fog mode, with GSP tests for a
    fought-out fog duel, a concession from a hidden round, and an
    abandonment settle during a hidden stretch.
-5. **PSI module, frontend.** Element and padding strings, `psiSeed`, the
+5. **PSI module, frontend (done, on the slow backend; see section 11).**
+   In `src/psi/`. Element and padding strings, `psiSeed`, the
    tag-mode exchange from `psi-demo` run in both directions, PSI_Cpp's
    seeded derivation (`DeterministicRng`, `subseed`) and audit ported to
    TypeScript, the intersection and `k*`. Its flights pinned against
    PSI_Cpp (the last section 10 vector).
-6. **Transport.** The PSI flight and opening message kinds, or the same
+6. **Transport (done).** Modelled as a fourth action type, `fog`, on the
+   existing ordinal streams, which the runner hands to the hidden stretch
+   instead of the engine; the devnet relay's per-message cap was raised
+   from 4 KB to 96 KB with a per-visit byte cap. The PSI flight and opening message kinds, or the same
    two as action types; the relay stays a dumb pipe.
-7. **Runner.** The hidden-round path (commit with the first flight, apply
+7. **Runner (done, with one gap).** Not yet: tuning the commit deadline
+   to the exchange's cost. A client reloaded in the middle of a hidden
+   stretch rebuilds it: the peer's messages come from the relay, its own
+   are re-derived from its stored choices and compared with what the relay
+   holds, never resent, and it stops if they do not match. The hidden-round path (commit with the first flight, apply
    own action, read `k*`, cut, open, fill in the log), checkpoints only at
    openings with the same-`n` heartbeat between them, the audit on every
    opening and the refusal to sign after a failed one, and transcript
    retention.
-8. **Convergence test.** Two runners over the in-memory relay, as
+8. **Convergence test (done).** `src/net/fog_test.ts`.
+   Caught at the opening or on receipt: a different action from the one
+   committed, a corrupted tag, too many blinded points, a false position.
+   A lie that hides a contact opens nothing that round and is caught by
+   the same audit at the next opening, naming the earlier round. Reloads
+   at seven points of a hidden stretch all finish with the same log.
+   Two runners over the in-memory relay, as
    `coop_test`: an honest pair that hunts, meets and fights, and a liar
    for each section 7 case that the honest runner must catch at the
    opening.
@@ -618,4 +748,10 @@ playable end to end.
    last-seen marker otherwise; the round phase in the sidebar.
 10. **End to end.** A two-browser fog duel in the Playwright suite (hunt,
     contact, fight; and a stall in a hidden stretch resolved by
-    abandonment), and a fog duel in `devnet/smoke_test.py`.
+    abandonment), and a fog duel in `devnet/smoke_test.py`. The devnet
+    part is done: the smoke test hosts, fights (`roguelike-play --duel`,
+    duellists travelling so a hidden round's walk is cut at contact) and
+    settles a fog duel, and `devnet/adversarial_test.py` (Category 11)
+    checks that the GSP refuses a fog duel settled with the log of the
+    same duel fought open, the wrong winner over a fog log, and `fog` on a
+    co-op visit or as a non-boolean.

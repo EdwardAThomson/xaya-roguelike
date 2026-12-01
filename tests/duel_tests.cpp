@@ -7,6 +7,7 @@
  */
 
 #include "moveprocessor.hpp"
+#include "statejson.hpp"
 #include "testutils.hpp"
 
 #include "dungeongame.hpp"
@@ -1170,6 +1171,110 @@ TEST_F (DuelMoveTests, CoopVisitDoesNotTimeOutOnAConfirmedSegment)
              "active");
 }
 
+/* The fog flag (SPEC_psi_fog_duels.md section 2, build step 1): a duel
+   opened with `"fog": true` records it on the visit row, and nothing
+   else may carry it.  Only the flag exists so far; these tests pin the
+   move layer and the RPC, not any fog rule of play.  */
+
+TEST_F (DuelMoveTests, FogDuelIsStored)
+{
+  ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel",
+                                  "stake": 30, "fog": true}})", 300);
+
+  EXPECT_EQ (QueryInt ("SELECT `fog` FROM `visits` WHERE `id` = 1"), 1);
+  EXPECT_EQ (QueryString ("SELECT `mode` FROM `visits` WHERE `id` = 1"),
+             "duel");
+  EXPECT_EQ (QueryInt ("SELECT `pot` FROM `visits` WHERE `id` = 1"), 30);
+  EXPECT_EQ (Gold ("alice"), 70);
+}
+
+TEST_F (DuelMoveTests, FogIsFixedForTheVisitsLife)
+{
+  ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel",
+                                  "stake": 30, "fog": true}})", 300);
+  ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);
+
+  ASSERT_EQ (QueryString ("SELECT `status` FROM `visits` WHERE `id` = 1"),
+             "active");
+  EXPECT_EQ (QueryInt ("SELECT `fog` FROM `visits` WHERE `id` = 1"), 1);
+  EXPECT_EQ (QueryInt ("SELECT `pot` FROM `visits` WHERE `id` = 1"), 60);
+}
+
+TEST_F (DuelMoveTests, FogDefaultsToOff)
+{
+  ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel",
+                                  "stake": 30}})", 300);
+  EXPECT_EQ (QueryInt ("SELECT `fog` FROM `visits` WHERE `id` = 1"), 0);
+
+  ProcessMove ("alice", R"({"lv": {"id": 1}})", 301);
+  ProcessMove ("alice", R"({"v": {"dir": "east"}})", 302);
+  EXPECT_EQ (QueryString ("SELECT `mode` FROM `visits` WHERE `id` = 2"),
+             "coop");
+  EXPECT_EQ (QueryInt ("SELECT `fog` FROM `visits` WHERE `id` = 2"), 0);
+}
+
+TEST_F (DuelMoveTests, FogFalseIsAnOrdinaryVisit)
+{
+  ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel",
+                                  "stake": 30, "fog": false}})", 300);
+  EXPECT_EQ (QueryInt ("SELECT `fog` FROM `visits` WHERE `id` = 1"), 0);
+  EXPECT_EQ (Gold ("alice"), 70);
+
+  /* An explicit false asks for nothing, so co-op may carry it too.  */
+  ProcessMove ("alice", R"({"lv": {"id": 1}})", 301);
+  ProcessMove ("alice", R"({"v": {"dir": "east", "fog": false}})", 302);
+  EXPECT_EQ (QueryString ("SELECT `mode` FROM `visits` WHERE `id` = 2"),
+             "coop");
+  EXPECT_EQ (QueryInt ("SELECT `fog` FROM `visits` WHERE `id` = 2"), 0);
+}
+
+TEST_F (DuelMoveTests, FogOnACoopVisitRejected)
+{
+  ProcessMove ("alice", R"({"v": {"dir": "east", "fog": true}})", 300);
+  ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "coop",
+                                  "fog": true}})", 301);
+  EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `visits`"), 0);
+}
+
+TEST_F (DuelMoveTests, NonBooleanFogRejected)
+{
+  for (const std::string fog : {"1", "0", "\"true\"", "null", "{}", "[]"})
+    {
+      ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel",
+                                      "stake": 30, "fog": )" + fog + "}}",
+                   300);
+      EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `visits`"), 0)
+          << "fog = " << fog;
+      EXPECT_EQ (Gold ("alice"), 100) << "fog = " << fog;
+    }
+}
+
+TEST_F (DuelMoveTests, FogIsShownByTheRpc)
+{
+  ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel",
+                                  "stake": 30, "fog": true}})", 300);
+  ProcessMove ("bob", R"({"v": {"dir": "east", "mode": "duel",
+                                "stake": 30}})", 301);
+
+  const StateJsonExtractor ext (GetHandle ());
+
+  const Json::Value list = ext.ListVisits ("");
+  ASSERT_EQ (list.size (), 2u);
+  ASSERT_TRUE (list[0]["fog"].isBool ());
+  EXPECT_TRUE (list[0]["fog"].asBool ());
+  ASSERT_TRUE (list[1]["fog"].isBool ());
+  EXPECT_FALSE (list[1]["fog"].asBool ());
+
+  const Json::Value fogged = ext.GetVisitInfo (1);
+  ASSERT_TRUE (fogged["fog"].isBool ());
+  EXPECT_TRUE (fogged["fog"].asBool ());
+  EXPECT_EQ (fogged["mode"].asString (), "duel");
+
+  const Json::Value open = ext.GetVisitInfo (2);
+  ASSERT_TRUE (open["fog"].isBool ());
+  EXPECT_FALSE (open["fog"].asBool ());
+}
+
 /* ************************************************************************ */
 
 /**
@@ -1185,11 +1290,16 @@ protected:
   /** The log the duel produced, and the game it produced it on.  */
   std::vector<LoggedAction> log;
 
+  /** Whether the duel under test is a fog duel (FogSettleTests).  */
+  virtual bool Fog () const { return false; }
+
   void SetUp () override
   {
     DuelMoveTests::SetUp ();
-    ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel",
-                                    "stake": 30}})", 300);
+    ProcessMove ("alice",
+                 std::string (R"({"v": {"dir": "east", "mode": "duel",
+                                        "stake": 30)")
+                 + (Fog () ? R"(, "fog": true)" : "") + "}}", 300);
     ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);
   }
 
@@ -1254,7 +1364,8 @@ protected:
 
         setups.push_back (s);
       }
-    return DungeonGame::CreateDuel (seed, depth, setups, 1, constraints);
+    return DungeonGame::CreateDuel (seed, depth, setups, 1, constraints,
+                                    Fog ());
   }
 
   /**
@@ -1318,6 +1429,11 @@ protected:
           {
           case Action::Type::Move:
             a["type"] = "move";
+            a["dx"] = la.action.dx;
+            a["dy"] = la.action.dy;
+            break;
+          case Action::Type::Travel:
+            a["type"] = "travel";
             a["dx"] = la.action.dx;
             a["dy"] = la.action.dy;
             break;
@@ -1749,6 +1865,262 @@ TEST_F (DuelSettleTests, DuelWinTakesNoSurvivalHeal)
   EXPECT_EQ (QueryInt (
     "SELECT `hp` FROM `players` WHERE `name` = '" + winnerName + "'"),
              replayHp);
+}
+
+/* ************************************************************************ */
+
+/**
+ * Settlement of a fog duel (SPEC_psi_fog_duels.md section 6): the same
+ * `sc`/`s` moves over a log in exactly the 4a format, replayed in fog mode
+ * because the visit row says so.  The GSP never sees a PSI flight; what it
+ * checks is the outcome the committed actions produce under the hidden
+ * round rules.
+ */
+class FogSettleTests : public DuelSettleTests
+{
+
+protected:
+
+  bool Fog () const override { return true; }
+
+  /** The first step of a shortest walk from participant i to the other,
+      found over the terrain alone.  The test sees both positions; the
+      duellists would not, which is the point of the fog, but a driver
+      that brings them together is all these tests need.  */
+  static Action StepToward (const DungeonGame& game, const int i)
+  {
+    const int sx = game.GetPlayerX (i), sy = game.GetPlayerY (i);
+    const int tx = game.GetPlayerX (1 - i), ty = game.GetPlayerY (1 - i);
+    if (sx == tx && sy == ty)
+      return WaitAction ();
+
+    /* Breadth-first from the target, so each tile knows its distance to
+       it and the walker just steps downhill.  */
+    std::vector<int> dist (Dungeon::WIDTH * Dungeon::HEIGHT, -1);
+    std::vector<std::pair<int, int>> queue = {{tx, ty}};
+    dist[ty * Dungeon::WIDTH + tx] = 0;
+    for (size_t head = 0; head < queue.size (); head++)
+      {
+        const auto [x, y] = queue[head];
+        for (int dy = -1; dy <= 1; dy++)
+          for (int dx = -1; dx <= 1; dx++)
+            {
+              const int nx = x + dx, ny = y + dy;
+              if (nx < 0 || nx >= Dungeon::WIDTH
+                  || ny < 0 || ny >= Dungeon::HEIGHT)
+                continue;
+              if (game.GetDungeon ().GetTile (nx, ny) == Tile::Wall)
+                continue;
+              if (dist[ny * Dungeon::WIDTH + nx] != -1)
+                continue;
+              dist[ny * Dungeon::WIDTH + nx]
+                  = dist[y * Dungeon::WIDTH + x] + 1;
+              queue.emplace_back (nx, ny);
+            }
+      }
+
+    const int here = dist[sy * Dungeon::WIDTH + sx];
+    for (int dy = -1; dy <= 1; dy++)
+      for (int dx = -1; dx <= 1; dx++)
+        {
+          const int nx = sx + dx, ny = sy + dy;
+          if (nx < 0 || nx >= Dungeon::WIDTH
+              || ny < 0 || ny >= Dungeon::HEIGHT)
+            continue;
+          const int d = dist[ny * Dungeon::WIDTH + nx];
+          if (d != -1 && d < here)
+            return MoveAction (dx, dy);
+        }
+    return WaitAction ();
+  }
+
+  /** Plays one full round (commit, reveal, act) and logs it.  */
+  void PlayRound (DungeonGame& game, const Action& a0, const Action& a1)
+  {
+    const int t = game.GetRoundIndex ();
+    const Action acts[2] = {a0, a1};
+    for (int i = 0; i < 2; i++)
+      {
+        const auto c = CommitAction (
+            DuelCommitHash (1, t, i, acts[i], Salt (t * 2 + i)));
+        ASSERT_TRUE (game.ProcessAction (i, c));
+        log.push_back ({i, c});
+      }
+    for (int i = 0; i < 2; i++)
+      {
+        const auto rv = RevealAction (Salt (t * 2 + i));
+        ASSERT_TRUE (game.ProcessAction (i, rv));
+        log.push_back ({i, rv});
+      }
+    for (int i = 0; i < 2; i++)
+      {
+        if (game.IsGameOver () || !game.IsPlayerActive (i))
+          continue;
+        ASSERT_TRUE (game.ProcessAction (i, acts[i]));
+        log.push_back ({i, acts[i]});
+      }
+  }
+
+};
+
+TEST_F (FogSettleTests, TheVisitRowDecidesTheReplayMode)
+{
+  EXPECT_EQ (QueryInt ("SELECT `fog` FROM `visits` WHERE `id` = 1"), 1);
+  const auto game = BuildDuel ();
+  EXPECT_TRUE (game.IsFog ());
+  EXPECT_EQ (game.GetMonsterCount (), 0);
+  /* Both came in through the same gate and still start out of sight.  */
+  EXPECT_TRUE (game.IsRoundHidden ());
+}
+
+TEST_F (FogSettleTests, FoughtOutFogDuelSettles)
+{
+  /* They hunt each other down through hidden rounds, meet, and fight it
+     out in the open.  */
+  auto game = BuildDuel ();
+  log.clear ();
+  int hidden = 0, open = 0;
+  for (int r = 0; r < 300 && !game.IsGameOver (); r++)
+    {
+      if (game.IsRoundHidden ())
+        hidden++;
+      else
+        open++;
+      PlayRound (game, StepToward (game, 0), StepToward (game, 1));
+    }
+  ASSERT_TRUE (game.IsGameOver ());
+  ASSERT_GT (hidden, 0);
+  ASSERT_GT (open, 0);
+
+  const int winner = game.GetDuelWinner ();
+  ASSERT_GE (winner, 0);
+  const char* names[] = {"alice", "bob"};
+  const std::string winnerName = names[winner];
+  const std::string loserName = names[1 - winner];
+  const int64_t goldBefore = Gold (winnerName);
+
+  Confirm (loserName, SettleLogHash (1, log), log.size ());
+  Settle (winnerName, ClaimsFor (game), LogJson (log));
+
+  EXPECT_EQ (QueryString ("SELECT `status` FROM `visits` WHERE `id` = 1"),
+             "completed");
+  EXPECT_EQ (Gold (winnerName), goldBefore + 60);
+  EXPECT_EQ (QueryString (
+    "SELECT `duel` FROM `visit_results` WHERE `visit_id` = 1"
+    " AND `name` = '" + loserName + "'"), "lost");
+  EXPECT_EQ (QueryInt (
+    "SELECT `deaths` FROM `players` WHERE `name` = '" + loserName + "'"), 1);
+}
+
+TEST_F (FogSettleTests, WrongWinnerOfAFogDuelIsRejected)
+{
+  /* A client that replayed the log as a 4a duel (monsters in the arena,
+     canonical order in every round) reaches a different run.  Whatever it
+     claims from that, the GSP replays in fog mode and compares.  Here the
+     honest fog outcome is claimed for the WRONG winner, the one thing a
+     cheat would want.  */
+  auto game = BuildDuel ();
+  log.clear ();
+  for (int r = 0; r < 300 && !game.IsGameOver (); r++)
+    PlayRound (game, StepToward (game, 0), StepToward (game, 1));
+  ASSERT_TRUE (game.IsGameOver ());
+
+  const int winner = game.GetDuelWinner ();
+  const char* names[] = {"alice", "bob"};
+  const std::string loserName = names[1 - winner];
+  const int64_t loserGold = Gold (loserName);
+
+  std::string claims = ClaimsFor (game);
+  const auto swap = [&claims] (const std::string& a, const std::string& b)
+    {
+      const std::string tmp = "\x01";
+      for (const auto& [from, to]
+             : std::vector<std::pair<std::string, std::string>> {
+                 {a, tmp}, {b, a}, {tmp, b}})
+        for (size_t pos = 0; (pos = claims.find (from, pos))
+                               != std::string::npos; pos += to.size ())
+          claims.replace (pos, from.size (), to);
+    };
+  swap (R"("alice")", R"("bob")");
+
+  Confirm (names[winner], SettleLogHash (1, log), log.size ());
+  Settle (loserName, claims, LogJson (log));
+  EXPECT_EQ (QueryString ("SELECT `status` FROM `visits` WHERE `id` = 1"),
+             "active");
+  EXPECT_EQ (Gold (loserName), loserGold);
+}
+
+TEST_F (FogSettleTests, ConcessionFromAHiddenRoundSettles)
+{
+  /* Alice steps back onto the gate she came in by and leaves, without
+     either of them ever having seen the other.  A gate exit is a
+     concession in a duel, hidden round or not.  */
+  auto game = BuildDuel ();
+  log.clear ();
+  ASSERT_TRUE (game.IsRoundHidden ());
+  const std::string entry = QueryString (
+    "SELECT `entry_direction` FROM `visit_participants`"
+    " WHERE `visit_id` = 1 AND `name` = 'alice'");
+  const int gx = entry == "east" ? 1 : (entry == "west" ? -1 : 0);
+  const int gy = entry == "south" ? 1 : (entry == "north" ? -1 : 0);
+  PlayRound (game, MoveAction (gx, gy), WaitAction ());
+  ASSERT_TRUE (game.IsRoundHidden ());
+  ASSERT_EQ (game.GetDungeon ().GetTile (game.GetPlayerX (0),
+                                          game.GetPlayerY (0)),
+             Tile::Gate);
+  Action gate;
+  gate.type = Action::Type::EnterGate;
+  Action travel;
+  travel.type = Action::Type::Travel;
+  travel.dx = -1;
+  PlayRound (game, gate, travel);
+  ASSERT_TRUE (game.IsGameOver ());
+  ASSERT_EQ (game.GetDuelWinner (), 1);
+
+  const int64_t bobBefore = Gold ("bob");
+  Confirm ("alice", SettleLogHash (1, log), log.size ());
+  Settle ("bob", ClaimsFor (game), LogJson (log));
+
+  EXPECT_EQ (QueryString ("SELECT `status` FROM `visits` WHERE `id` = 1"),
+             "completed");
+  EXPECT_EQ (Gold ("bob"), bobBefore + 60);
+  EXPECT_EQ (QueryString (
+    "SELECT `duel` FROM `visit_results` WHERE `visit_id` = 1"
+    " AND `name` = 'alice'"), "lost");
+}
+
+TEST_F (FogSettleTests, AbandonedDuringAHiddenStretchSettlesFromTheLastOpening)
+{
+  /* Nothing has been opened yet: the duel started hidden and bob went
+     silent in it.  The only prefix either side holds is the empty one
+     that activation recorded, so alice settles from there once the
+     window has passed, and the absent duellist loses (spec section 7).  */
+  const auto game = BuildDuel ();
+  ASSERT_TRUE (game.IsRoundHidden ());
+  log.clear ();
+
+  const int64_t aliceBefore = Gold ("alice");
+  const int64_t bobLevel = QueryInt (
+    "SELECT `level` FROM `players` WHERE `name` = 'bob'");
+  const std::string claims = R"([
+    {"p": "alice", "survived": true, "xp": )"
+    + std::to_string (MoveProcessor::DUEL_XP_BASE * bobLevel)
+    + R"(, "gold": 60, "kills": 0, "duel": "won"},
+    {"p": "bob", "survived": false, "xp": 0, "gold": 0, "kills": 0,
+     "duel": "lost"}])";
+
+  Settle ("alice", claims, "[]", 305, 0);
+  EXPECT_EQ (QueryString ("SELECT `status` FROM `visits` WHERE `id` = 1"),
+             "active");
+
+  Settle ("alice", claims, "[]",
+          301 + MoveProcessor::ABANDON_WINDOW_BLOCKS, 0);
+  EXPECT_EQ (QueryString ("SELECT `status` FROM `visits` WHERE `id` = 1"),
+             "completed");
+  EXPECT_EQ (Gold ("alice"), aliceBefore + 60);
+  EXPECT_EQ (QueryString (
+    "SELECT `duel` FROM `visit_results` WHERE `visit_id` = 1"
+    " AND `name` = 'bob'"), "lost");
 }
 
 } // anonymous namespace

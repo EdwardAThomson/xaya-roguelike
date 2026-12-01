@@ -384,7 +384,7 @@ StateJsonExtractor::ListVisits (const std::string& status) const
         " v.`status`, s.`depth`, s.`max_players`, v.`created_height`,"
         " (SELECT COUNT(*) FROM `visit_participants`"
         "  WHERE `visit_id` = v.`id`), v.`mode`, v.`stake`, v.`pot`,"
-        " v.`min_stake`"
+        " v.`min_stake`, v.`fog`"
         " FROM `visits` v"
         " JOIN `segments` s"
         "   ON v.`segment_x` = s.`world_x` AND v.`segment_y` = s.`world_y`"
@@ -398,7 +398,7 @@ StateJsonExtractor::ListVisits (const std::string& status) const
         " v.`status`, s.`depth`, s.`max_players`, v.`created_height`,"
         " (SELECT COUNT(*) FROM `visit_participants`"
         "  WHERE `visit_id` = v.`id`), v.`mode`, v.`stake`, v.`pot`,"
-        " v.`min_stake`"
+        " v.`min_stake`, v.`fog`"
         " FROM `visits` v"
         " JOIN `segments` s"
         "   ON v.`segment_x` = s.`world_x` AND v.`segment_y` = s.`world_y`"
@@ -436,6 +436,9 @@ StateJsonExtractor::ListVisits (const std::string& status) const
           sqlite3_column_int64 (stmt, 11));
       vis["staked_items"] = StakedItems (
           db, sqlite3_column_int64 (stmt, 0));
+      /* A fogged duel (SPEC_psi_fog_duels.md section 2) is shown in the
+         lobby too, so the joiner knows what kind of duel they enter.  */
+      vis["fog"] = sqlite3_column_int64 (stmt, 13) != 0;
       result.append (vis);
     }
   sqlite3_finalize (stmt);
@@ -450,7 +453,8 @@ StateJsonExtractor::GetVisitInfo (const int64_t visitId) const
   sqlite3_prepare_v2 (db,
     "SELECT v.`segment_x`, v.`segment_y`, v.`initiator`, v.`status`,"
     " v.`created_height`, v.`started_height`, v.`settled_height`,"
-    " s.`depth`, s.`seed`, v.`mode`, v.`stake`, v.`pot`, v.`min_stake`"
+    " s.`depth`, s.`seed`, v.`mode`, v.`stake`, v.`pot`, v.`min_stake`,"
+    " v.`fog`"
     " FROM `visits` v"
     " JOIN `segments` s"
     "   ON v.`segment_x` = s.`world_x` AND v.`segment_y` = s.`world_y`"
@@ -488,6 +492,7 @@ StateJsonExtractor::GetVisitInfo (const int64_t visitId) const
   res["pot"] = static_cast<Json::Int64> (sqlite3_column_int64 (stmt, 11));
   res["min_stake"] = static_cast<Json::Int64> (sqlite3_column_int64 (stmt, 12));
   res["staked_items"] = StakedItems (db, visitId);
+  res["fog"] = sqlite3_column_int64 (stmt, 13) != 0;
 
   res["depth"] = static_cast<Json::Int64> (sqlite3_column_int64 (stmt, 7));
   res["seed"] = reinterpret_cast<const char*> (

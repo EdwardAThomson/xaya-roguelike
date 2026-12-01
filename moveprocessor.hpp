@@ -136,6 +136,10 @@ private:
   /** A visit's mode, "coop" or "duel" (SPEC_multiplayer_pvp.md).  */
   std::string VisitMode (int64_t visitId);
 
+  /** Whether a visit is a fog duel (SPEC_psi_fog_duels.md section 2):
+      committed on the visit row when it was opened, never claimed.  */
+  bool VisitFog (int64_t visitId);
+
   /** A visit's per-participant stake, and the escrow it has collected.  */
   int64_t VisitStake (int64_t visitId);
   int64_t VisitPot (int64_t visitId);
@@ -355,7 +359,8 @@ protected:
                       const std::string& mode,
                       int64_t stake,
                       int64_t minStake,
-                      const std::vector<int64_t>& stakeItems) override;
+                      const std::vector<int64_t>& stakeItems,
+                      bool fog) override;
   void ProcessJoin (const std::string& name, int64_t visitId,
                      const std::string& dir,
                      const Json::Value& settlement,

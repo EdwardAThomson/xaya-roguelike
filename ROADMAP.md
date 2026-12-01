@@ -96,8 +96,26 @@ playable end to end (`coop-engine` for Phases 1 and 2, now merged).
         #18), and `npm run duel` asserts the staked rows change hands while
         `duel:evil` tries the stake cheats (frontend #15). History in
         `docs/PVP_4a_checklist.md` and `docs/PVP_item_staking_checklist.md`
-  - [ ] 4b: fog of war between duelists (PSI, `STRATEGY_psi_fog_of_war.md`),
-        deliberately deferred until 4a has proved the duel mechanics
+  - [ ] 4b: fog of war between duelists (PSI, `SPEC_psi_fog_duels.md`).
+        **In progress on `pvp-fog`.** GSP side built (2026-12-01,
+        `RULES_VERSION` 3): the `fog` flag on duel visits, the engine rules
+        (clean arena, out-of-sight spawn, symmetric `Sees`, hidden rounds
+        walked in lockstep and cut at first contact), the parity vectors in
+        `tests/fog_parity_tests.cpp`, and settlement in fog mode, which the
+        devnet smoke test exercises on a real chain (a fog duel fought with
+        travelling duellists and settled) while `adversarial_test.py` tries
+        the fog settlement cheats. Frontend
+        so far: the engine mirror reproduces the fog vectors, and the
+        client PSI module (`src/psi/`, ported from PSI_Cpp) matches it byte
+        for byte on a libsodium backend (about 0.2 s a flight); the runner
+        plays hidden stretches (`src/net/fog.ts`) and a two-client
+        convergence test with cheating peers passes; and the app plays
+        one (host option, session from the visit's flag, fog rendering),
+        verified by a two-browser run that settles a fog duel on the
+        devnet (frontend `npm run duel:fog`); a reload in the middle of a
+        hidden stretch is rebuilt. Remaining: a web worker for the crypto,
+        tuning the round deadline, and the sandbox redeploy. Build order in
+        the spec's section 12
   - [ ] 4c: duels above 1v1 (a 4-way free-for-all, or 2v2 teams). Blocked
         deliberately today: `moveparser.cpp` refuses `mode: "duel"` unless
         the arena seats exactly two. The engine is closer than that implies,

@@ -121,12 +121,20 @@ RELAY_TOUCHED = {}                                # visit id -> last activity
 MOVE_GAS_LIMIT = 28_000_000
 
 RELAY_MAX_PER_VISIT = 20000
-RELAY_MAX_MSG_BYTES = 4096
+# A fog duel's hidden round carries two PSI flights of about 70KB each
+# (SPEC_psi_fog_duels.md section 4a: 1576 membership tags at 44 bytes),
+# where every other message is a few hundred bytes.  The per-message cap
+# has to admit those, so the per-visit BYTE cap is what bounds memory: at
+# 64MB a visit holds roughly 450 hidden rounds, far more than a duel plays.
+RELAY_MAX_MSG_BYTES = 96 * 1024
+RELAY_MAX_VISIT_BYTES = 64 * 1024 * 1024
+RELAY_BYTES = collections.defaultdict (int)       # visit id -> bytes held
 RELAY_EXPIRE_SECONDS = 6 * 3600
 
 
-def relayAppend (visitId, msg):
-  """Appends a message to a visit's log; returns its index."""
+def relayAppend (visitId, msg, size=0):
+  """Appends a message of `size` bytes to a visit's log; returns its index,
+  or -1 if the visit's log is full by count or by bytes."""
   now = time.time ()
   with RELAY_LOCK:
     # Drop logs of visits idle for a long time so memory stays bounded.
@@ -135,10 +143,13 @@ def relayAppend (visitId, msg):
     for v in stale:
       RELAY_MESSAGES.pop (v, None)
       RELAY_TOUCHED.pop (v, None)
+      RELAY_BYTES.pop (v, None)
     log = RELAY_MESSAGES[visitId]
-    if len (log) >= RELAY_MAX_PER_VISIT:
+    if len (log) >= RELAY_MAX_PER_VISIT \
+       or RELAY_BYTES[visitId] + size > RELAY_MAX_VISIT_BYTES:
       return -1
     log.append (msg)
+    RELAY_BYTES[visitId] += size
     RELAY_TOUCHED[visitId] = now
     RELAY_WAKE.notify_all ()
     return len (log) - 1
@@ -406,13 +417,13 @@ class MoveProxyHandler (BaseHTTPRequestHandler):
           return
         visitId = int (body["visit"])
         msg = body["msg"]
-        if not isinstance (msg, dict) \
-           or len (json.dumps (msg)) > RELAY_MAX_MSG_BYTES:
+        size = len (json.dumps (msg)) if isinstance (msg, dict) else 0
+        if not isinstance (msg, dict) or size > RELAY_MAX_MSG_BYTES:
           self._respond (400, {"error": "bad relay message"})
           return
         msg = dict (msg)
         msg["from"] = name
-        idx = relayAppend (visitId, msg)
+        idx = relayAppend (visitId, msg, size)
         if idx < 0:
           self._respond (429, {"error": "relay log full"})
           return
