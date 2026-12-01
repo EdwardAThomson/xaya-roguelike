@@ -44,12 +44,16 @@ namespace rog
  *      reseed, player-vs-player combat, the commit and reveal log entry
  *      kinds in both the canonical and compact encodings, and the duel
  *      commitment preimage ("rog-duel-commit-v1").
- *   2  Minimal Phase 5 (docs/PLAN_after_4a.md).  Duel spawn spacing:
- *      participant i is placed 8*i walking steps in from its entry anchor
- *      (pvp spec section 2d).  The `travel` action: up to 8 steps in one
- *      direction, stopping on an item or when something comes into view,
- *      with its canonical ("travel dx dy") and compact (t<numpad>)
- *      encodings (pvp spec section 2e).  Needs a genesis reset.
+ *   2  Minimal Phase 5: duel spawn spacing and travel.  A duel places
+ *      participant i DUEL_SPAWN_SPACING * i walking steps from its entry
+ *      anchor instead of on the anchor itself, so the duellists no longer
+ *      start in contact, and a new `travel` action walks up to
+ *      TRAVEL_MAX_STEPS tiles in one direction as a single log entry
+ *      (canonical "travel dx dy", compact "t<numpad digit>").  Both change
+ *      what the replay produces: the pinned duel parity vectors move, and
+ *      a client that does not implement them would have its settlement
+ *      rejected after the player had already played the run.  Solo and
+ *      co-op placement are untouched, as is participant 0 in a duel.
  */
 constexpr int RULES_VERSION = 2;
 

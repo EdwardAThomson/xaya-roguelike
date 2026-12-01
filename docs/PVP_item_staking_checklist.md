@@ -12,15 +12,14 @@ space precondition; D is settlement; E is the frontend mirror; F is the
 gate before merging. Tick items as they land and record decisions in the log
 at the bottom.
 
-Status: **18 of 20 done** (2026-10-01). Backend and frontend are both
+Status: **19 of 20 done** (2026-12-01). Backend and frontend are both
 complete and merged: escrow and its guards, the move shape, the space
 precondition and settlement in the GSP (BANKING_VERSION 3, then 4 for the
 silent-joiner fix of 2026-09-30), and on the client the stake picker for
 host and join with the bag-space warning (frontend `1c05d02`, followed to
 banking 4 in `83fa915`). Both suites are green (301 `ctest` tests, `npm
-test`). What is left is the rest of item 17: an e2e that asserts the staked
-rows actually changed hands, and `duel:evil` extended with the three stake
-cheats. Item 19 (partial stacks) is a follow-up, not v1.
+test`), and the e2e checks of item 17 landed with frontend #15. Only item
+19 (partial stacks) is left, a follow-up, not v1.
 
 The version skew described below is resolved: the client follows the GSP
 to banking 4, so `deploy.sh`'s handshake check passes without
@@ -217,7 +216,9 @@ property the winner just won.
 
 ## Group F: before merging
 
-- [ ] **17. Both suites, then a live staked duel.** PARTLY DONE
+- [x] **17. Both suites, then a live staked duel.** DONE (2026-12-01,
+      frontend #15): `npm run duel` asserts the staked rows changed hands
+      and `duel:evil` tries nine stake cheats, all refused. Earlier: PARTLY DONE
       (2026-10-01): both suites are green and the parity vectors did not
       move. `npm run duel` now stakes bag rows when the picker offers them,
       but does not yet assert that they changed hands, and `duel:evil` is
