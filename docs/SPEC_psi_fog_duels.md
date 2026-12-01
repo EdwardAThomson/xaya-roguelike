@@ -4,8 +4,10 @@ _Status: **draft** 2026-10-02. Phase 1 of `STRATEGY_psi_fog_of_war.md`
 ("duel PvP in a 2-party channel"), which is Phase 4b of
 `SPEC_multiplayer_pvp.md`. Sequenced after the minimal Phase 5 of
 `PLAN_after_4a.md` (duel spawn separation and the multi-tile travel action,
-PR #17), whose code it builds on: the build (section 12) starts once that
-is merged. Nothing here is built._
+PR #17), whose code it builds on. That merged to `main` on 2026-12-01
+(`RULES_VERSION` 2), and section 4c's question was answered from PSI_Cpp
+the same day, so the build (section 12) can start once the spawn-spacing
+point in section 11 is decided. Nothing here is built._
 
 A Phase 4a duel is played with public positions: every round reveals both
 actions, so each client runs the whole shared simulation. This document
@@ -169,8 +171,11 @@ own action is exactly what the replay will compute for that player.
 
 The round's question is "is there a sub-step k at which participant 1's
 position was in participant 0's sight?". By the symmetry of `Sees` that is
-the same as asking it the other way round, so one exchange answers it for
-both:
+the same as asking it the other way round, so one pair of sets answers it
+for both. PSI_Cpp's exchange only gives the result to one side, though, so
+the round runs it twice, once with each duellist asking (section 4c); the
+second run uses the mirrored sets, participant 1's sight against
+participant 0's positions. The sets, written for one direction:
 
 - Participant 0's set X_0: every pair (k, q) with k in 1 .. N_TRAVEL and q a
   floor tile with `Sees(position_0[k], q)`.
@@ -207,7 +212,9 @@ match, and is a deterministic function of public data, so an audit can
 check it. X_1 needs no padding. With `N_TRAVEL` = 8 that is 1576 elements
 against 8; at PSI_Cpp's measured rate (about 5,000 cells a side in 129 ms)
 that is tens of milliseconds of crypto, and roughly 50 KB per flight for
-the large side at 32 bytes an element. If the relay finds that heavy, the
+the large side at 32 bytes an element. With the exchange run in both
+directions (section 4c) each duellist holds one padded sight set a round,
+so each sends one flight of that size. If the relay finds that heavy, the
 lever is sampling contact at fewer sub-steps, not dropping the padding.
 
 ### 4b. Randomness and binding
@@ -229,6 +236,18 @@ in ascending byte order of their element strings, so that given the seed
 every byte a duellist sends is fixed, which is what makes a transcript
 auditable.
 
+Because the exchange runs in both directions (section 4c), a duellist draws
+randomness twice a round, once in each role, and the two must not share a
+scalar. PSI_Cpp already separates them: `psiSeed_i,t` is handed to it as
+the turn seed (`seed_P(t)` in its `commit_reveal_spec.md` section 3; the
+master key above it is not used), and `DeterministicRng(psiSeed, 0, dir)`
+in `src/derivation.h` derives the Bob-role scalar and the Alice-role
+blinding chain from `subseed(seed, level 0, dir, role)`. Its context
+strings (`PSI-subseed-v1` and the rest) are frozen in that header and
+become part of this spec's parity surface. Its seed-derived dummies and
+its own per-turn commitment are not used: padding is section 4a's public
+strings, and the commitment is 4a's.
+
 The salt is never revealed while its round is hidden, because on an 80x40
 grid a revealed blinding scalar is a revealed position (the strategy
 document's disclosure note): anyone holding it can test candidate cells
@@ -249,17 +268,56 @@ requirement on it:
   it is on the wire before the duellist has learned anything from the
   round's exchange.
 
-If PSI_Cpp's tag mode gives the result to one side only, phase 1 runs it in
-both directions each round (each side's sight set against the other's
-positions). By the symmetry of `Sees` the two answers must agree, which
-doubles the crypto and costs no extra round trip, since the two directions
-run interleaved. Which of these PSI_Cpp's mode actually is needs
-confirming against that repository (`docs/commit_reveal_spec.md`), which is
-not part of this project.
+**PSI_Cpp's tag mode gives the result to one side only** (confirmed
+2026-12-01 against PSI_Cpp at `b7939f4`, from its docs and headers, not its
+`.cpp` files). The querier, its "Alice" role, computes the intersection in
+`aliceFinalizeIntersectionTags`; the other side, "Bob", sends one
+membership tag per element and transforms the querier's blinded points,
+and learns nothing but the padded set size. So phase 1 runs the exchange
+in both directions each round, which is also what PSI_Cpp's own
+commit-reveal layer does (`commit_reveal_spec.md` section 2, and
+`runRecordedExchange` in `src/session.h`: six signed flights a turn, three
+per direction). By the symmetry of `Sees` the two answers must agree; a
+disagreement is a lie by one side and is caught at the opening like any
+other (section 6).
 
-A hidden round is therefore three one-way flights, about a round trip and a
-half, against two full round trips for an open round. Hiding positions does
-not slow the duel down.
+Direction and roles. `dir` 0 is participant 0 querying, `dir` 1 is
+participant 1 querying, matching PSI_Cpp's byte. In each direction the
+querier (Alice) puts in its own N_TRAVEL positions and the other duellist
+(Bob) puts in its own padded sight set. That is the cheap way round: the
+large set travels once, as 32-byte tags, where as the querier's set it
+would travel twice (blinded out, transformed back) and cost the other side
+a scalar multiplication per element. This assignment is a recommendation
+from the message shapes, not a measurement; step 5 should confirm it with
+`psi_bench`-style numbers before the vectors are pinned.
+
+The six flights pack into three messages, since a duellist's tags and its
+blinded points depend on nothing the other has sent
+(`commit_reveal_spec.md` section 5 allows them in one message):
+
+1. Participant 0 to 1: its commitment, its tags (as Bob for `dir` 1) and
+   its blinded positions (as Alice for `dir` 0).
+2. Participant 1 to 0: its commitment, its tags (as Bob for `dir` 0), its
+   blinded positions (as Alice for `dir` 1), and the transform of
+   participant 0's blinded points. Participant 0 can now compute `k*`.
+3. Participant 0 to 1: the transform of participant 1's blinded points.
+   Participant 1 can now compute `k*`.
+
+A hidden round is therefore three one-way messages, about a round trip and
+a half, against two full round trips for an open round. Hiding positions
+does not slow the duel down. Two things follow from the packing.
+Participant 1 commits after it has seen participant 0's first message,
+which is safe because tags and blinded points reveal nothing without the
+scalars behind them. And participant 0 learns the round's answer one
+message before participant 1 does, and could go silent instead of sending
+message 3; section 7 covers that.
+
+PSI_Cpp's C++ entry point for the querier
+(`aliceProcessBobTagMessageFromElements`) takes Bob's tag message as an
+argument, so it blinds after receiving. Message 1 needs the blinding
+before any tags have arrived; `psi-demo`'s `aliceBlindElements` already
+has that shape. The bytes must come out the same either way, and the
+PSI-flight vector (section 10) is what pins that.
 
 ### 4d. What leaks
 
@@ -368,7 +426,10 @@ The ways to deviate, and where each ends:
   prefix up to the last opening with `solo_from` equal to its length, and
   the absent duellist is the loser (SPEC_multiplayer_pvp section 7). The
   hidden rounds since the last opening are simply not in the settled log,
-  exactly as an unrevealed 4a round is not.
+  exactly as an unrevealed 4a round is not. This includes participant 0
+  withholding the round's third message after reading the answer from the
+  second (section 4c): it has learned one round's contact bit that
+  participant 1 has not, and the price of keeping it is the duel.
 - **Lying, getting caught, and then outlasting the victim.** This is the
   one gap phase 1 leaves open. After a detected fraud both sides hold the
   same last checkpoint. The victim must keep heartbeating it or the cheat
@@ -406,8 +467,10 @@ New, consensus (both engines, byte-identical, one `RULES_VERSION` bump):
 
 New, client only (frontend):
 
-- the PSI exchange, seeded from `psi-demo` (section 11): element encoding,
-  padding, seed derivation, flights, intersection, and the audit;
+- the PSI exchange: element encoding, padding, seed derivation, flights
+  in both directions, intersection, and the audit. `psi-demo` supplies the
+  tag-mode primitives; the deterministic derivation and the audit are
+  ported from PSI_Cpp (section 11);
 - two relay message kinds, a PSI flight and an opening, or the same two
   modelled as action types the way 4a models commit and reveal; that choice
   is the runner's, not consensus;
@@ -474,14 +537,15 @@ into the first flight entirely; sampling contact at fewer sub-steps.
 
 ## 11. Dependencies and open points
 
-- **Spawn separation is smaller than sight.** The minimal Phase 5's working
-  number is 8 tiles along the way in from the gate, and `SIGHT_RADIUS` is
-  8, so a fog duel will usually start in contact and play its first rounds
-  open. The protocol is correct either way; the hidden game starts when
+- **Spawn separation is smaller than sight. OPEN, and the one decision
+  left before step 2.** The minimal Phase 5 shipped at 8 walking steps
+  along the way in from the gate, and `SIGHT_RADIUS` is 8, so a fog duel
+  will usually start in contact and play its first rounds open. The protocol is correct either way; the hidden game starts when
   someone breaks line of sight. If the hunt should start from the first
   round, fog duels want a larger spacing, or a placement that puts the two
-  out of line of sight. That is a playtesting call, best made together with
-  the Phase 5 spacing.
+  out of line of sight. That is a playtesting call. The Phase 5 spacing is
+  now fixed for 4a duels, so a different number here is a fog-only rule,
+  inside this spec's own `RULES_VERSION` bump.
 - **Travel's "in view" in a fog duel.** Phase 5 stops a travel when the
   opponent is in view by `HasLineOfSight` from the traveller, which is one
   direction of `Sees`. In a fog duel the opponent stop uses `Sees`
@@ -492,9 +556,19 @@ into the first flight entirely; sampling contact at fewer sub-steps.
 - **psi-demo and PSI_Cpp are outside this project.** The frontend half
   needs `EdwardAThomson/psi-demo` (the protocol-parity JS implementation)
   vendored or added as a dependency, and the PSI vectors need PSI_Cpp. Both
-  repositories would have to be added to the project's sources for the
-  build to start. Neither was read in writing this; section 4c's question
-  about which side learns the result needs answering from them.
+  were read on 2026-12-01 (docs, headers and `psi-demo`'s `src/psiCore.mjs`
+  exports; not the C++ implementations), which answered section 4c. What
+  that reading found: `psi-demo` has the tag-mode primitives with the same
+  domain string as PSI_Cpp (`PSI-membership-tag-v1`) but draws system
+  randomness only. It has no seeded derivation, no two-direction session
+  and no audit. Those exist only in PSI_Cpp (`src/derivation.h`,
+  `src/session.h`, `src/audit.h`) and have to be ported to TypeScript, so
+  step 5 is a port with `psi-demo` as its starting point, not a vendoring
+  job. PSI_Cpp's `commit_reveal_spec.md` is itself draft v0.1; the context
+  strings this spec leans on are marked frozen in `src/derivation.h`, but
+  its serialization is still flagged as possibly moving from line-based to
+  binary, and the PSI-flight vector should not be pinned until that is
+  settled there.
 - **`SIGHT_RADIUS` and `N_TRAVEL` are consensus.** Changing either after
   launch is a `RULES_VERSION` bump, and the padding size follows from both.
 
@@ -505,10 +579,10 @@ consensus steps, as in SPEC_multiplayer_pvp section 13. Work on a branch
 (`pvp-fog` in both repositories), merged to `main` only when a fog duel is
 playable end to end.
 
-0. **Prerequisites.** PR #17 (minimal Phase 5) merged. `psi-demo` and
-   PSI_Cpp added to the project's sources. Section 4c answered from
-   PSI_Cpp: whether one exchange gives both sides the result, or the
-   exchange runs in both directions.
+0. **Prerequisites.** PR #17 (minimal Phase 5) merged: done 2026-12-01.
+   Section 4c answered from PSI_Cpp: done, the exchange runs in both
+   directions. Still to do: decide the fog spawn spacing (section 11), and
+   add `psi-demo` and PSI_Cpp to the project's sources.
 1. **Schema and moves.** `visits.fog`; `fog` on `v`, accepted only with
    `mode: "duel"`; exposed by `listvisits` and `getvisitinfo`. A visit
    without the flag is byte-identical to today, so this step needs no
@@ -524,9 +598,10 @@ playable end to end.
    fought-out fog duel, a concession from a hidden round, and an
    abandonment settle during a hidden stretch.
 5. **PSI module, frontend.** Element and padding strings, `psiSeed`, the
-   exchange ported from `psi-demo`, the intersection and `k*`, and the
-   byte-level audit. Its flights pinned against PSI_Cpp (the last
-   section 10 vector).
+   tag-mode exchange from `psi-demo` run in both directions, PSI_Cpp's
+   seeded derivation (`DeterministicRng`, `subseed`) and audit ported to
+   TypeScript, the intersection and `k*`. Its flights pinned against
+   PSI_Cpp (the last section 10 vector).
 6. **Transport.** The PSI flight and opening message kinds, or the same
    two as action types; the relay stays a dumb pipe.
 7. **Runner.** The hidden-round path (commit with the first flight, apply

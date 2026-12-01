@@ -1,6 +1,6 @@
 # Roadmap — Xaya Roguelike (backend GSP)
 
-_Status: active · updated 2026-10-01_
+_Status: active · updated 2026-12-01_
 
 A blockchain roguelike on the Xaya framework (Polygon EVM via Xaya X). C++17 Game
 State Processor with on-chain persistent world state and off-chain dungeon
@@ -120,22 +120,26 @@ playable end to end (`coop-engine` for Phases 1 and 2, now merged).
 PSI fog of war (4b) is the next thing worth building, because it is the only
 queued item that changes what the game IS. It needs duellists to start apart,
 which needs the walk between them to be cheap, so a MINIMAL Phase 5 slice
-(duel spawn separation plus a multi-tile travel action, one RULES_VERSION
-bump and one genesis reset) comes first. The rest of the Phase 5 batch and
-Phase 3 stay parked, with reasons.
+came first and is now in (below). 4b is next; its build order is in
+`docs/SPEC_psi_fog_duels.md`. The rest of the Phase 5 batch and Phase 3 stay
+parked, with reasons.
 
-- [ ] Phase 5: join a run already in progress, plus the consensus changes
-      that two days of play turned up. Hosting a co-op run currently trades
-      a live run for an empty lobby; duellists spawn on top of each other at
-      the gate they came through; participants cannot walk past each other
-      in a corridor; and monster count does not scale with party size, so a
-      bigger party is strictly worse per head. Four changes, one
+- [x] Phase 5, minimal slice. **Merged to `main` in both repos 2026-12-01.**
+      Duellists spawn 8 walking steps apart along the way in, and `travel`
+      is one action that walks up to 8 tiles. `RULES_VERSION` 2 (the
+      frontend's `CLIENT_RULES_VERSION` matches). The hosted sandbox still
+      needs its paired redeploy and genesis reset to pick this up
+- [ ] Phase 5, the rest: join a run already in progress, plus the consensus
+      changes that two days of play turned up. Hosting a co-op run currently
+      trades a live run for an empty lobby; participants cannot walk past
+      each other in a corridor; and monster count does not scale with party
+      size, so a bigger party is strictly worse per head. Three changes, one
       `RULES_VERSION` bump, one genesis reset, because each re-pins the same
       cross-language fixtures. Design in `docs/SPEC_multiplayer_coop.md`
       section 12; work order in `docs/ENGINE_BATCH_checklist.md`. Round
       latency was measured across N = 2 to 8 and is flat (a 299ms protocol
       floor set by the poll interval, about 1.3s with human think time), so
-      party size is gated by these four items and by the N on-chain moves a
+      party size is gated by these three items and by the N on-chain moves a
       settlement costs, not by responsiveness.
 
 ## Later (production)
