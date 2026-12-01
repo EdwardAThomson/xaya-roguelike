@@ -93,7 +93,7 @@ The devnet scripts start a full local stack: Anvil (EVM node) + Xaya X (bridge) 
 # Prerequisites: Foundry (anvil), Xaya X (xayax-eth), Python xayax package
 source ~/Explore/xayax/.venv/bin/activate
 
-# Run smoke tests (starts stack, runs 7 tests, tears down)
+# Run smoke tests (starts stack, runs 9 tests ending in a staked duel and a fog duel, tears down)
 python3 devnet/smoke_test.py
 
 # Run persistent devnet with move proxy for frontend development

@@ -373,6 +373,9 @@ RunSolve (int argc, char** argv)
  *    "constraints":[{"x":0,"y":6,"direction":"west"}],
  *    "salt_seed":"..",            (optional: makes the salts reproducible)
  *    "max_rounds":300,            (optional)
+ *    "fog":true,                  (optional: the visit's fog flag)
+ *    "policy":"travel",           (optional: "step", the default, or
+ *                                  "travel")
  *    "players":[{"hp":100,"max_hp":100,"stats":{...},
  *                "potions":[{"item":"health_potion","qty":3}],
  *                "inventory":[{"rowid":1,"item_id":"short_sword",
@@ -381,11 +384,16 @@ RunSolve (int argc, char** argv)
  *
  * Policy: every round, each active participant steps toward the other
  * (BFS), which is an attack once they are adjacent -- the same mutual-bump
- * policy the backend's settle tests fight with.  Salts are
+ * policy the backend's settle tests fight with.  The "travel" policy
+ * travels (up to TRAVEL_MAX_STEPS tiles) in that same direction instead,
+ * until they are adjacent and bump: a single step plays the same in an
+ * open and a hidden round, but a travel is where the fog rules differ
+ * (lockstep walks cut at first contact).  Salts are
  * SHA-256(salt_seed:round:participant) truncated to 16 bytes.
  *
  * Output:
- *   {"decided":true,"winner":1,"rounds":13,"settle_hash":"<64 hex>",
+ *   {"decided":true,"winner":1,"rounds":13,"hidden_rounds":0,
+ *    "settle_hash":"<64 hex>",
  *    "actions":[{"i":0,"type":"commit","h":".."}, ...],
  *    "participants":[{"xp":..,"gold":..,"kills":..,"hp":..,"dead":..,
  *                     "exited":..,"pvp_damage":..}, ...]}
@@ -393,6 +401,8 @@ RunSolve (int argc, char** argv)
  * `xp` and `gold` are what the replay verifies BEFORE the duel's own
  * settlement terms: the winner's claim adds the pot and DUEL_XP_BASE times
  * the loser's level, which depend on chain state this tool does not see.
+ * `hidden_rounds` counts the rounds the engine played hidden (fog duel
+ * rounds that began with the duellists out of sight); always 0 without fog.
  * Exit code 0 if the duel was decided, 1 otherwise.
  */
 int
@@ -426,6 +436,12 @@ RunDuel (int argc, char** argv)
      hidden round; that is fine for producing a log the GSP must accept,
      which is all this is for.  */
   const bool fog = spec.get ("fog", false).asBool ();
+  const std::string policy = spec.get ("policy", "step").asString ();
+  if (policy != "step" && policy != "travel")
+    {
+      std::cerr << "Unknown --duel policy: " << policy << std::endl;
+      return 2;
+    }
 
   std::vector<rog::Gate> constraints;
   for (const auto& g : spec["constraints"])
@@ -466,6 +482,7 @@ RunDuel (int argc, char** argv)
   auto game = rog::DungeonGame::CreateDuel (seed, depth, setups, visitId,
                                             constraints, fog);
   std::vector<rog::LoggedAction> log;
+  int hiddenRounds = 0;
 
   auto salt = [&] (const int t, const int i)
     {
@@ -476,6 +493,10 @@ RunDuel (int argc, char** argv)
   for (int r = 0; r < maxRounds && !game.IsGameOver (); r++)
     {
       const int t = game.GetRoundIndex ();
+      /* The round's mode is fixed when it begins, from where the
+         duellists stand (fog spec section 2).  */
+      if (game.IsRoundHidden ())
+        hiddenRounds++;
       std::vector<int> actors;
       for (int i = 0; i < game.GetPlayerCount (); i++)
         if (game.IsPlayerActive (i))
@@ -488,12 +509,18 @@ RunDuel (int argc, char** argv)
           const auto [dx, dy] = rog::BfsStepToward (
               game, game.GetPlayerX (i), game.GetPlayerY (i),
               game.GetPlayerX (other), game.GetPlayerY (other));
+          const bool adjacent
+              = std::abs (game.GetPlayerX (i) - game.GetPlayerX (other)) <= 1
+                  && std::abs (game.GetPlayerY (i)
+                               - game.GetPlayerY (other)) <= 1;
           rog::Action a;
           if (dx == 0 && dy == 0)
             a.type = rog::Action::Type::Wait;
           else
             {
-              a.type = rog::Action::Type::Move;
+              a.type = policy == "travel" && !adjacent
+                  ? rog::Action::Type::Travel
+                  : rog::Action::Type::Move;
               a.dx = dx;
               a.dy = dy;
             }
@@ -563,6 +590,7 @@ RunDuel (int argc, char** argv)
   out["decided"] = decided;
   out["winner"] = game.GetDuelWinner ();
   out["rounds"] = game.GetRoundIndex ();
+  out["hidden_rounds"] = hiddenRounds;
   out["settle_hash"] = rog::SettleLogHash (visitId, log);
   out["actions"] = rog::MergedLogToJson (log);
 

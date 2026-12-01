@@ -3,7 +3,8 @@
 """
 Smoke test: starts the full local stack (anvil + xayax-eth + rogueliked)
 and verifies basic game operations work end-to-end, finishing with a
-staked duel fought to a result and settled on chain.
+staked duel and then a fog duel, each fought to a result and settled on
+chain.
 
 Usage (from the xayax venv):
   source ~/Explore/xayax/.venv/bin/activate
@@ -236,6 +237,170 @@ def stakedDuel (e, gsp, log):
   log.info ("PASS: %s took the death outcome (deaths %d, gold %d, hp %d/%d)"
             % (loser, l["combat_record"]["deaths"], l["gold"], l["hp"],
                l["max_hp"]))
+  return vid
+
+
+def fogDuel (e, gsp, log, openVid):
+  """Hosts a fog duel (SPEC_psi_fog_duels.md) between the two duellists of
+  Test 8, fights it with the real engine under fog rules and settles it
+  through the same `sc` and `s` moves, then checks the payout.
+
+  Test 8 leaves its winner standing on the arena (a duel win banks where
+  it was won) and its loser back at the hub (the death knock-back lands on
+  the side they walked in from, which is the hub), so the winner walks out
+  west first and both enter from the hub again, as in Test 8.
+
+  `openVid` is Test 8's ordinary duel, which must not read as fogged."""
+  hub = {"x": 0, "y": 0}
+
+  def move (name, data):
+    e.move ("p", name, json.dumps ({"g": {GAME_ID: data}}))
+
+  def mine ():
+    e.generate (1)
+    time.sleep (1)
+
+  def player (name):
+    return unwrap (gsp.getplayerinfo (name))
+
+  def gold (name):
+    return player (name)["gold"]
+
+  log.info ("=== Test 9: Fog duel ===")
+
+  # The ordinary duel just settled is not fogged, in either RPC.
+  assert unwrap (gsp.getvisitinfo (openVid))["fog"] is False, \
+      "Test 8's open duel reads as fogged"
+  listed = [v for v in unwrap (gsp.listvisits ("completed"))
+            if v["id"] == openVid]
+  assert len (listed) == 1 and listed[0]["fog"] is False, listed
+  log.info ("PASS: the ordinary duel %d shows fog false" % openVid)
+
+  for name in ("alice", "bob"):
+    p = player (name)
+    assert not p["in_channel"] and p["active_visit"] is None, \
+        "%s is still in a run after Test 8: %s" % (name, p["active_visit"])
+    if p["segment"] != hub:
+      move (name, {"gw": {"dir": "west"}})
+      mine ()
+    assert player (name)["segment"] == hub, \
+        "%s could not get back to the hub" % name
+    # A duel win banks no survival heal, and a death respawns at half HP,
+    # so a potion makes it a fight worth the name rather than one blow.
+    p = player (name)
+    if p["hp"] < p["max_hp"] and any (
+        it["item_id"] == "health_potion" and it["slot"] == "bag"
+        for it in p["inventory"]):
+      move (name, {"ui": {"item": "health_potion"}})
+      mine ()
+    assert player (name)["hp"] > 0
+  log.info ("  both duellists at the hub (alice %d gold, %d hp; bob %d gold,"
+            " %d hp)" % (gold ("alice"), player ("alice")["hp"],
+                         gold ("bob"), player ("bob")["hp"]))
+
+  # Test 8 moved most of the gold to its winner and taxed its loser, so each
+  # stakes half of what they hold (at least 1 if they hold any), and the
+  # host asks no floor: 0 is the least a duel may ask, and Test 8's loser
+  # may hold next to nothing.
+  def half (g):
+    return max (1, g // 2) if g > 0 else 0
+  stakeA = half (gold ("alice"))
+  stakeB = half (gold ("bob"))
+  if stakeA + stakeB == 0:
+    log.warning ("  neither duellist holds any gold; the fog duel stakes"
+                 " nothing and the payout half is not exercised")
+
+  goldA0, goldB0 = gold ("alice"), gold ("bob")
+  move ("alice", {"v": {"dir": "east", "mode": "duel", "stake": stakeA,
+                        "min_stake": 0, "fog": True}})
+  mine ()
+  hosted = [v for v in unwrap (gsp.listvisits ("open"))
+            if v["initiator"] == "alice"]
+  assert len (hosted) == 1, "alice's fog duel did not open: %s" % hosted
+  vid = hosted[0]["id"]
+  assert hosted[0]["fog"] is True, "listvisits shows %s" % hosted[0]
+  assert unwrap (gsp.getvisitinfo (vid))["fog"] is True
+  assert gold ("alice") == goldA0 - stakeA, "alice's stake was not escrowed"
+  log.info ("PASS: fog duel %d open, fog true in listvisits and getvisitinfo"
+            % vid)
+
+  move ("bob", {"j": {"id": vid, "dir": "east", "stake": stakeB}})
+  mine ()
+  v = unwrap (gsp.getvisitinfo (vid))
+  assert v["status"] == "active", "bob's join did not start the duel: %s" % v
+  assert v["mode"] == "duel" and v["fog"] is True
+  assert v["pot"] == stakeA + stakeB, \
+      "pot is %d, expected %d" % (v["pot"], stakeA + stakeB)
+  assert gold ("bob") == goldB0 - stakeB, "bob's stake was not escrowed"
+  log.info ("PASS: fog duel %d active, pot %d gold" % (vid, v["pot"]))
+
+  # DuelSpec carries the visit's fog flag, so the tool fights it under fog
+  # rules.  Hidden rounds are what fog changes: with none, the duel would
+  # have played out exactly as an open one.  The fog spawn puts the second
+  # duellist out of the first's sight, so round 0 is always hidden.  The
+  # duellists travel rather than step, because a single step plays the
+  # same in a hidden round as in an open one; a travel is walked in
+  # lockstep and cut at first contact, which the GSP has to replay.
+  spec, names = duel.DuelSpec (gsp, vid, "smoke-fog-%d" % vid)
+  assert spec["fog"] is True, "DuelSpec lost the fog flag"
+  spec["policy"] = "travel"
+  fight = duel.Fight (PLAY_BINARY, spec)
+  assert fight["decided"], "the fog duel did not reach a result: %s" % {
+      k: fight[k] for k in ("winner", "rounds", "hidden_rounds")}
+  assert fight["hidden_rounds"] > 0, \
+      "no round of the fog duel was played hidden"
+  assert fight["hidden_rounds"] <= fight["rounds"]
+  assert duel.SettleLogHash (vid, fight["actions"]) == fight["settle_hash"]
+  winner = names[fight["winner"]]
+  loser = names[1 - fight["winner"]]
+  log.info ("PASS: %s beat %s in %d rounds, %d of them hidden"
+            " (%d log entries)"
+            % (winner, loser, fight["rounds"], fight["hidden_rounds"],
+               len (fight["actions"])))
+
+  pot = v["pot"]
+  winnerBefore = player (winner)
+  loserBefore = player (loser)
+  claims = duel.Claims (fight, names, pot, loserBefore["level"])
+
+  # Settled exactly as an open duel: the loser consents, the winner settles.
+  move (loser, {"sc": {"id": vid, "h": fight["settle_hash"],
+                       "n": len (fight["actions"])}})
+  mine ()
+  duel.SendMove (e, winner, {"s": {"id": vid, "results": claims,
+                                   "actions": fight["actions"]}})
+  time.sleep (1)
+
+  v = unwrap (gsp.getvisitinfo (vid))
+  assert v["status"] == "completed", "the fog duel did not settle: %s" % v
+  assert v["pot"] == 0, "the pot was not paid out"
+  assert v["fog"] is True, "the settled visit lost its fog flag"
+  results = {r["name"]: r for r in v["results"]}
+  winClaim = next (c for c in claims if c["p"] == winner)
+  assert results[winner]["survived"] and not results[loser]["survived"]
+  assert results[winner]["gold_gained"] == winClaim["gold"]
+  log.info ("PASS: fog duel settled, %s banked as the winner" % winner)
+
+  w = player (winner)
+  l = player (loser)
+  assert w["gold"] == winnerBefore["gold"] + winClaim["gold"], \
+      "winner holds %d gold, expected %d" % (
+          w["gold"], winnerBefore["gold"] + winClaim["gold"])
+  assert w["combat_record"]["deaths"] \
+      == winnerBefore["combat_record"]["deaths"]
+  log.info ("PASS: %s took the %d-gold pot (holds %d)"
+            % (winner, pot, w["gold"]))
+
+  lossClaim = next (c for c in claims if c["p"] == loser)
+  assert l["combat_record"]["deaths"] \
+      == loserBefore["combat_record"]["deaths"] + 1, "loser did not die"
+  assert l["gold"] == (loserBefore["gold"] + lossClaim["gold"]) * 75 // 100, \
+      "loser holds %d gold, expected the death tax on %d" % (
+          l["gold"], loserBefore["gold"] + lossClaim["gold"])
+  assert not l["in_channel"] and l["active_visit"] is None
+  log.info ("PASS: %s took the death outcome (deaths %d, gold %d, hp %d/%d)"
+            % (loser, l["combat_record"]["deaths"], l["gold"], l["hp"],
+               l["max_hp"]))
 
 
 def portGenerator (start):
@@ -422,7 +587,10 @@ def main ():
                   % (info["hp"], info["max_hp"]))
 
         # === Test 8: A staked duel, fought out and settled ===
-        stakedDuel (e, gsp, log)
+        openVid = stakedDuel (e, gsp, log)
+
+        # === Test 9: A fog duel, fought out and settled ===
+        fogDuel (e, gsp, log, openVid)
 
         log.info ("")
         log.info ("========================================")

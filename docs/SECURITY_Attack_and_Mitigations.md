@@ -471,7 +471,7 @@ a mid-visit change would desync the verified run (unit tested).
 
 ## E2E Adversarial Test Suite
 
-`devnet/adversarial_test.py` — 53 tests across 9 categories, run against a
+`devnet/adversarial_test.py`: 64 checks across 11 categories, run against a
 full devnet stack (anvil + Xaya X + rogueliked).
 
 | Category | Tests | Description |
@@ -480,12 +480,14 @@ full devnet stack (anvil + Xaya X + rogueliked).
 | 2. World Map Pollution | 3 | Cooldown enforcement, discovery after cooldown, provisional existence |
 | 3. Channel Griefing | 6 | Double entry blocked; past the 200-block solo timeout an idle run on a *confirmed* segment is deliberately left alone (player keeps position, no death penalty) |
 | 4. Cross-Player | 4 | Exit another's visit, equip another's item, unregistered player |
-| 5. Provisional Segments | 7 | Travel to provisional, non-discoverer entry, discoverer privilege, post-confirm access |
+| 5. Provisional Segments | 6 | Travel to provisional, non-discoverer entry, discoverer privilege, post-confirm access |
 | 6. Input Validation | 10 | Invalid stats, items, slots, rowids, duplicates, garbage data |
-| 7. State Boundaries | 8 | Actions while in channel, actions while dead, exit when not in channel |
+| 7. State Boundaries | 6 | Actions while in channel, exit when not in channel; the two 0-HP checks run only if the test player is at 0 HP, which it no longer is |
 | 8. Spam Resilience | 2 | 20 rapid invalid moves, wrong game ID |
 | 9. Free Transit | 4 | Transit between confirmed segments; frontier crossing still requires a settled run |
-| **Total** | **53** | All passing |
+| 10. Duel Settlement | 6 | Wrong winner, forged commitment, action not matching its commitment, each with the other side's consent on file; then the honest settle banks the pot |
+| 11. Fog Duel Settlement | 8 | `fog` on a co-op visit, a string or numeric `fog`; a fog duel settled with the log of the same duel fought open (a client that ignored the flag: refused as undecided under fog rules), the wrong winner over an honest fog log; then the honest fog settle banks the pot |
+| **Total** | **64** | All passing |
 
 Run with:
 ```bash

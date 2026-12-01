@@ -44,6 +44,8 @@ def CanonicalBody (entry):
   t = entry["type"]
   if t == "move":
     return "move %d %d" % (entry["dx"], entry["dy"])
+  if t == "travel":
+    return "travel %d %d" % (entry["dx"], entry["dy"])
   if t == "use":
     return "use %s" % entry["item"]
   if t == "equip":

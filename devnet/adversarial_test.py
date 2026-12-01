@@ -89,12 +89,25 @@ def waitForGsp (rpcurl, timeout=30):
 
 class Ctx:
   """Test context: holds devnet env, GSP RPC, and counters."""
-  def __init__ (self, env, gsp):
+  def __init__ (self, env, gsp, gspLogDir=None):
     self.env = env
     self.gsp = gsp
+    self.gspLogDir = gspLogDir
     self.passed = 0
     self.failed = 0
     self.errors = []
+
+  def gspWarnings (self):
+    """Every warning line the GSP has logged so far.  glog flushes a
+    warning as it writes it, so a rejection is on disk by the time the
+    block that carried it has been processed."""
+    if self.gspLogDir is None:
+      return []
+    try:
+      with open (os.path.join (self.gspLogDir, "rogueliked.WARNING")) as f:
+        return f.read ().splitlines ()
+    except OSError:
+      return []
 
   def move (self, name, data):
     self.env.move ("p", name, json.dumps ({"g": {GAME_ID: data}}))
@@ -852,6 +865,182 @@ def test_duel_cheats (c):
   log.info ("")
 
 
+# ---- Category 11: Fog duel cheats ----
+
+def test_fog_duel_cheats (c):
+  """A fog duel (SPEC_psi_fog_duels.md) is settled by the same `sc` and `s`
+  moves as an open one, over a log in the same format, so the visit's fog
+  flag is the only thing that tells the GSP to replay it under fog rules.
+  These cheats check that the flag is taken from the chain and not from
+  the log: a log fought as an open duel must not settle a fog duel, and
+  the flag itself is only accepted where it means something.  As in
+  Category 10, each forged settle has the other side's consent on file, so
+  it is the replay that has to catch it."""
+  log.info ("=== Category 11: Fog duel cheats ===")
+  duel.SelfCheck ()
+
+  for name in ("foga", "fogb"):
+    c.env.register ("p", name)
+    c.move (name, {"r": {}})
+  c.mine ()
+  for name in ("foga", "fogb"):
+    duel.FarmGold (c.gsp, PLAY_BINARY, c.move, c.mine, name, SEG1, "west")
+  stakeA = c.player ("foga")["gold"] // 2
+  stakeB = c.player ("fogb")["gold"] // 2
+
+  def moveRejected (desc, data, warning):
+    """foga sends visit move `data` from the hub; it must open nothing,
+    escrow nothing, and be refused for the reason `warning` names."""
+    gold0 = c.player ("foga")["gold"]
+    mark = len (c.gspWarnings ())
+    c.move ("foga", {"v": data})
+    c.mine ()
+    reasons = [l for l in c.gspWarnings ()[mark:] if warning in l]
+    for l in reasons:
+      log.info ("    GSP: %s" % l[l.find ("]") + 1:].strip ())
+    p = c.player ("foga")
+    c.check ("%s rejected" % desc,
+             not any (v["initiator"] == "foga" for v in c.visits ("open"))
+               and p["active_visit"] is None and p["gold"] == gold0
+               and len (reasons) > 0)
+
+  # 11a: Fog on a co-op run.  The same move without `fog` opens a co-op
+  # run on segment 1, so it is the flag alone that is refused.
+  log.info ("  11a: Fog on a co-op visit")
+  moveRejected ("Fog on a co-op visit", {"dir": "east", "fog": True},
+                "asks for fog outside a duel")
+
+  # 11b, 11c: The flag is a JSON boolean or absent, nothing truthy else.
+  log.info ("  11b: String fog on a duel visit")
+  moveRejected ("String fog", {"dir": "east", "mode": "duel",
+                               "stake": stakeA, "min_stake": 0,
+                               "fog": "true"},
+                "non-boolean fog")
+  log.info ("  11c: Numeric fog on a duel visit")
+  moveRejected ("Numeric fog", {"dir": "east", "mode": "duel",
+                                "stake": stakeA, "min_stake": 0, "fog": 1},
+                "non-boolean fog")
+
+  # The real fog duel the settlement cheats are tried against.
+  c.move ("foga", {"v": {"dir": "east", "mode": "duel", "stake": stakeA,
+                         "min_stake": 0, "fog": True}})
+  c.mine ()
+  vid = next (v["id"] for v in c.visits ("open") if v["initiator"] == "foga")
+  c.move ("fogb", {"j": {"id": vid, "dir": "east", "stake": stakeB}})
+  c.mine ()
+  info = duel.unwrap (c.gsp.getvisitinfo (vid))
+  c.check ("Fog duel %d is active with a %d-gold pot" % (vid, info["pot"]),
+           info["status"] == "active" and info["fog"] is True
+             and info["pot"] == stakeA + stakeB)
+  pot = info["pot"]
+
+  # The duellists travel rather than step.  A single step plays out the
+  # same in a hidden round as in an open one, so with stepping duellists
+  # an open fight of a fog duel can produce the very same log (it does on
+  # this devnet's arena, whose open spawn is already out of sight and whose
+  # monsters never reach the fight).  A travel is where the fog rules bite:
+  # in a hidden round both walks go in lockstep and stop at first contact.
+  spec, names = duel.DuelSpec (c.gsp, vid, "adversarial-fog-%d" % vid)
+  spec["policy"] = "travel"
+  fight = duel.Fight (PLAY_BINARY, spec)
+  if not fight["decided"] or fight["hidden_rounds"] == 0:
+    c.check ("Fog duel reached a result through hidden rounds", False)
+    return
+  winner = names[fight["winner"]]
+  loser = names[1 - fight["winner"]]
+  claims = duel.Claims (fight, names, pot, c.player (loser)["level"])
+  honest = fight["actions"]
+  log.info ("  %s beats %s in %d rounds (%d hidden, %d log entries)"
+            % (winner, loser, fight["rounds"], fight["hidden_rounds"],
+               len (honest)))
+
+  def attempt (desc, consenter, submitter, actions, results):
+    """`consenter` consents to `actions` and `submitter` settles them with
+    `results`; the duel must stay unsettled with the pot intact, and the
+    GSP must have refused it in the replay, not for want of a consent."""
+    before = {n: c.player (n)["gold"] for n in names}
+    mark = len (c.gspWarnings ())
+    c.move (consenter, {"sc": {"id": vid, "n": len (actions),
+                               "h": duel.SettleLogHash (vid, actions)}})
+    c.mine ()
+    duel.SendMove (c.env, submitter, {"s": {"id": vid, "results": results,
+                                            "actions": actions}})
+    time.sleep (0.3)
+    reasons = [l for l in c.gspWarnings ()[mark:]
+               if "Settle REJECTED" in l and str (vid) in l]
+    for l in reasons:
+      log.info ("    GSP: %s" % l[l.find ("]") + 1:].strip ())
+    v = duel.unwrap (c.gsp.getvisitinfo (vid))
+    c.check ("%s rejected" % desc,
+             v["status"] == "active" and v["pot"] == pot
+               and all (c.player (n)["gold"] == before[n] for n in names)
+               and len (reasons) > 0
+               and not any ("confirm" in l for l in reasons))
+
+  # 11d: A client that ignored the flag.  The same duel, the same duellists,
+  # the same salts and the same policy, fought as an open duel: the arena
+  # keeps its monsters and items, the second duellist spawns 4a-style, and
+  # every round is played open, so a travel runs its full course in turn
+  # instead of being cut at first contact.  Its claims and log agree with
+  # each other, so only replaying it under the visit's fog rules can tell
+  # it apart.
+  log.info ("  11d: Settle a fog duel with a log fought as an open duel")
+  openSpec = copy.deepcopy (spec)
+  openSpec["fog"] = False
+  openFight = duel.Fight (PLAY_BINARY, openSpec)
+  if not openFight["decided"] or openFight["actions"] == honest:
+    c.check ("An open fight of the fog duel decides with a different log",
+             False)
+  else:
+    def plays (acts):
+      return [e for e in acts if e["type"] not in ("commit", "reveal")]
+    fogPlays, openPlays = plays (honest), plays (openFight["actions"])
+    split = next ((k for k in range (min (len (fogPlays), len (openPlays)))
+                   if fogPlays[k] != openPlays[k]),
+                  min (len (fogPlays), len (openPlays)))
+    log.info ("    open fight: %s wins in %d rounds (%d hidden), %d log"
+              " entries; fog fight: %d rounds, %d entries; the two part"
+              " at action %d (commits and reveals aside)"
+              % (names[openFight["winner"]], openFight["rounds"],
+                 openFight["hidden_rounds"], len (openFight["actions"]),
+                 fight["rounds"], len (honest), split))
+    openClaims = duel.Claims (openFight, names, pot,
+                              c.player (names[1 - openFight["winner"]])
+                                ["level"])
+    # Consents only move forward (a shorter prefix than the one on file is
+    # refused), so this consent comes from the honest winner, who never
+    # has to consent again; the honest loser's consent below stays free to
+    # cover the honest log whatever its length.  Either duellist may
+    # submit an `s`.
+    attempt ("Fog duel settled with a log that ignored the fog",
+             winner, loser, openFight["actions"], openClaims)
+
+  # 11e: The opposite outcome over the honest fog log.
+  log.info ("  11e: Wrong winner claimed over the fog log")
+  swapped = copy.deepcopy (claims)
+  for r in swapped:
+    r["duel"] = "lost" if r["duel"] == "won" else "won"
+  attempt ("Wrong winner of a fog duel claimed", loser, winner, honest,
+           swapped)
+
+  # 11f: The honest fog settlement still goes through after all of that.
+  log.info ("  11f: Honest fog settlement")
+  c.move (loser, {"sc": {"id": vid, "h": fight["settle_hash"],
+                         "n": len (honest)}})
+  c.mine ()
+  goldW = c.player (winner)["gold"]
+  duel.SendMove (c.env, winner, {"s": {"id": vid, "results": claims,
+                                       "actions": honest}})
+  time.sleep (0.3)
+  v = duel.unwrap (c.gsp.getvisitinfo (vid))
+  winClaim = next (r for r in claims if r["p"] == winner)
+  c.check ("Honest fog duel settlement accepted", v["status"] == "completed")
+  c.check ("Fog duel winner banked the pot",
+           c.player (winner)["gold"] == goldW + winClaim["gold"])
+
+  log.info ("")
+
+
 # ---- Main ----
 
 def main ():
@@ -913,7 +1102,7 @@ def main ():
         gsp = waitForGsp (gspRpcUrl)
         log.info ("GSP is up!")
 
-        c = Ctx (e, gsp)
+        c = Ctx (e, gsp, gspDatadir)
 
         # ---- Global Setup ----
         log.info ("")
@@ -957,6 +1146,7 @@ def main ():
         test_spam_resilience (c)
         test_transit (c)
         test_duel_cheats (c)
+        test_fog_duel_cheats (c)
 
         # ---- Summary ----
         log.info ("=" * 60)
