@@ -101,15 +101,20 @@ playable end to end (`coop-engine` for Phases 1 and 2, now merged).
         `RULES_VERSION` 3): the `fog` flag on duel visits, the engine rules
         (clean arena, out-of-sight spawn, symmetric `Sees`, hidden rounds
         walked in lockstep and cut at first contact), the parity vectors in
-        `tests/fog_parity_tests.cpp`, and settlement in fog mode. Frontend
+        `tests/fog_parity_tests.cpp`, and settlement in fog mode, which the
+        devnet smoke test exercises on a real chain (a fog duel fought with
+        travelling duellists and settled) while `adversarial_test.py` tries
+        the fog settlement cheats. Frontend
         so far: the engine mirror reproduces the fog vectors, and the
         client PSI module (`src/psi/`, ported from PSI_Cpp) matches it byte
         for byte on a libsodium backend (about 0.2 s a flight); the runner
         plays hidden stretches (`src/net/fog.ts`) and a two-client
-        convergence test with cheating peers passes. Not yet built: the
-        app wiring (session from the visit's flag, host option, import
-        map), fog rendering, the two-browser e2e and a fog duel in the
-        devnet smoke test; until then the lobby hides fog duels. Build order in
+        convergence test with cheating peers passes; and the app plays
+        one (host option, session from the visit's flag, fog rendering),
+        verified by a two-browser run that settles a fog duel on the
+        devnet (frontend `npm run duel:fog`); a reload in the middle of a
+        hidden stretch is rebuilt. Remaining: a web worker for the crypto,
+        tuning the round deadline, and the sandbox redeploy. Build order in
         the spec's section 12
   - [ ] 4c: duels above 1v1 (a 4-way free-for-all, or 2v2 teams). Blocked
         deliberately today: `moveparser.cpp` refuses `mode: "duel"` unless

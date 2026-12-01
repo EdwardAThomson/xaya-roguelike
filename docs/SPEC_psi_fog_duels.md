@@ -12,9 +12,11 @@ rules, the parity vectors and settlement. In the frontend the engine
 mirror reproduces the vectors and the PSI module (step 5) matches PSI_Cpp
 byte for byte. The runner plays hidden stretches (`src/net/fog.ts`) and
 a two-client convergence test with cheating peers passes (steps 6 to 8).
-What is not built is the app around it: session creation from the visit's
-flag, the host option, fog rendering and the two-browser e2e. Until then
-the lobby hides fog duels._
+The app plays one: a "Fog of war" option when hosting, the session built
+from the visit's flag, the field of view drawn from `Sees`, the opponent
+shown only as last seen while out of sight, and a two-browser run
+(`npm run duel:fog` in the frontend) that hosts, hunts, fights and
+settles a fog duel on the devnet._
 
 A Phase 4a duel is played with public positions: every round reveals both
 actions, so each client runs the whole shared simulation. This document
@@ -679,7 +681,9 @@ into the first flight entirely; sampling contact at fewer sub-steps.
   packages (four entries: the two `@noble` prefixes, and the
   `modules-sumo-esm` builds of `libsodium-wrappers-sumo` and
   `libsodium-sumo`), which was checked in headless Chromium; a bundler is
-  not needed. Not yet done in the app itself.
+  not needed. Done: `npm run build` in the frontend copies the packages
+  into `dist/vendor/` (`tools/vendor.mjs`), `index.html` carries the map,
+  and the deploy script builds with it.
 - **`SIGHT_RADIUS` and `N_TRAVEL` are consensus.** Changing either after
   launch is a `RULES_VERSION` bump, and the padding size follows from both.
 
@@ -720,18 +724,21 @@ playable end to end.
    instead of the engine; the devnet relay's per-message cap was raised
    from 4 KB to 96 KB with a per-visit byte cap. The PSI flight and opening message kinds, or the same
    two as action types; the relay stays a dumb pipe.
-7. **Runner (done, with two gaps).** Not yet: resuming after a reload in
-   the middle of a hidden stretch (the client stops with a warning), and
-   tuning the commit deadline to the exchange's cost. The hidden-round path (commit with the first flight, apply
+7. **Runner (done, with one gap).** Not yet: tuning the commit deadline
+   to the exchange's cost. A client reloaded in the middle of a hidden
+   stretch rebuilds it: the peer's messages come from the relay, its own
+   are re-derived from its stored choices and compared with what the relay
+   holds, never resent, and it stops if they do not match. The hidden-round path (commit with the first flight, apply
    own action, read `k*`, cut, open, fill in the log), checkpoints only at
    openings with the same-`n` heartbeat between them, the audit on every
    opening and the refusal to sign after a failed one, and transcript
    retention.
-8. **Convergence test (done, one case short).** `src/net/fog_test.ts`.
+8. **Convergence test (done).** `src/net/fog_test.ts`.
    Caught at the opening or on receipt: a different action from the one
    committed, a corrupted tag, too many blinded points, a false position.
-   Not yet covered: a lie that produces no contact, which opens nothing
-   that round and is caught by the same audit at the next opening.
+   A lie that hides a contact opens nothing that round and is caught by
+   the same audit at the next opening, naming the earlier round. Reloads
+   at seven points of a hidden stretch all finish with the same log.
    Two runners over the in-memory relay, as
    `coop_test`: an honest pair that hunts, meets and fights, and a liar
    for each section 7 case that the honest runner must catch at the
@@ -741,4 +748,10 @@ playable end to end.
    last-seen marker otherwise; the round phase in the sidebar.
 10. **End to end.** A two-browser fog duel in the Playwright suite (hunt,
     contact, fight; and a stall in a hidden stretch resolved by
-    abandonment), and a fog duel in `devnet/smoke_test.py`.
+    abandonment), and a fog duel in `devnet/smoke_test.py`. The devnet
+    part is done: the smoke test hosts, fights (`roguelike-play --duel`,
+    duellists travelling so a hidden round's walk is cut at contact) and
+    settles a fog duel, and `devnet/adversarial_test.py` (Category 11)
+    checks that the GSP refuses a fog duel settled with the log of the
+    same duel fought open, the wrong winner over a fog log, and `fog` on a
+    co-op visit or as a non-boolean.

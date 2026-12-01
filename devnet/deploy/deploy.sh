@@ -120,10 +120,13 @@ systemctl restart "$SERVICE"
 # and tsc lives in devDependencies too, so we cannot --omit=dev, but we have no
 # use for ~400MB of browsers on a server.  node_modules ends up root-owned,
 # which is fine since this script already needs root for systemctl.
+# `npm run build` is tsc plus a copy of the PSI module's three runtime
+# packages into dist/vendor/, which index.html's import map points at; with
+# plain tsc the page's module graph would not resolve and nothing would load.
 say "Building frontend"
 docker run --rm -e PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
   -v "$FRONTEND_REPO:/app" -w /app "$NODE_IMAGE" \
-  sh -c 'npm ci --no-audit --no-fund && npx tsc'
+  sh -c 'npm ci --no-audit --no-fund && npm run build'
 
 # Stage the build beside the live one, then swap with a single rename.  `ln -T`
 # plus `mv -T` replaces the symlink atomically: there is no instant where
