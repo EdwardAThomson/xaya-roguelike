@@ -479,6 +479,22 @@ MoveProcessor::VisitFog (const int64_t visitId)
   return fog;
 }
 
+std::string
+MoveProcessor::VisitRunSalt (const int64_t visitId)
+{
+  sqlite3_stmt* stmt;
+  sqlite3_prepare_v2 (db,
+    "SELECT `started_hash` FROM `visits` WHERE `id` = ?1",
+    -1, &stmt, nullptr);
+  sqlite3_bind_int64 (stmt, 1, visitId);
+  std::string hash;
+  if (sqlite3_step (stmt) == SQLITE_ROW
+        && sqlite3_column_type (stmt, 0) != SQLITE_NULL)
+    hash = reinterpret_cast<const char*> (sqlite3_column_text (stmt, 0));
+  sqlite3_finalize (stmt);
+  return RunSalt (visitId, hash);
+}
+
 int64_t
 MoveProcessor::VisitStake (const int64_t visitId)
 {
@@ -1342,9 +1358,12 @@ MoveProcessor::ProcessVisit (const std::string& name,
     {
       sqlite3_prepare_v2 (db,
         "UPDATE `visits`"
-        " SET `status` = 'active', `started_height` = ?2"
+        " SET `status` = 'active', `started_height` = ?2,"
+        "     `started_hash` = ?3"
         " WHERE `id` = ?1",
         -1, &stmt, nullptr);
+      sqlite3_bind_text (stmt, 3, currentHash.c_str (), -1,
+                         SQLITE_TRANSIENT);
       sqlite3_bind_int64 (stmt, 1, visId);
       sqlite3_bind_int64 (stmt, 2, currentHeight);
       sqlite3_step (stmt);
@@ -1513,9 +1532,12 @@ MoveProcessor::ProcessJoin (const std::string& name, const int64_t visitId,
     {
       sqlite3_prepare_v2 (db,
         "UPDATE `visits`"
-        " SET `status` = 'active', `started_height` = ?2"
+        " SET `status` = 'active', `started_height` = ?2,"
+        "     `started_hash` = ?3"
         " WHERE `id` = ?1",
         -1, &stmt, nullptr);
+      sqlite3_bind_text (stmt, 3, currentHash.c_str (), -1,
+                         SQLITE_TRANSIENT);
       sqlite3_bind_int64 (stmt, 1, visitId);
       sqlite3_bind_int64 (stmt, 2, currentHeight);
       sqlite3_step (stmt);
@@ -1943,9 +1965,10 @@ MoveProcessor::ProcessSettle (const std::string& name,
      participant absent (spec section 11), then the solo suffix.  */
   auto game = isDuel
       ? DungeonGame::ReplayDuel (seed, segDepth, setups, visitId, prefix,
-                                  constraints, VisitFog (visitId))
+                                  constraints, VisitFog (visitId),
+                                  VisitRunSalt (visitId))
       : DungeonGame::ReplayMulti (seed, segDepth, setups, prefix,
-                                   constraints);
+                                   constraints, VisitRunSalt (visitId));
   if (solo && game.GetMergedLog ().size () == prefix.size ())
     {
       for (int i = 0; i < n; i++)
@@ -2681,9 +2704,11 @@ MoveProcessor::ProcessEnterChannel (const std::string& name,
   sqlite3_prepare_v2 (db,
     "INSERT INTO `visits`"
     " (`id`, `segment_x`, `segment_y`, `initiator`, `status`,"
-    "  `created_height`, `started_height`, `entry_direction`)"
-    " VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?5, ?6)",
+    "  `created_height`, `started_height`, `entry_direction`,"
+    "  `started_hash`)"
+    " VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?5, ?6, ?7)",
     -1, &stmt, nullptr);
+  sqlite3_bind_text (stmt, 7, currentHash.c_str (), -1, SQLITE_TRANSIENT);
   sqlite3_bind_int64 (stmt, 1, visId);
   sqlite3_bind_int64 (stmt, 2, seg.x);
   sqlite3_bind_int64 (stmt, 3, seg.y);
@@ -2827,7 +2852,8 @@ MoveProcessor::ApplySettlementBody (const std::string& name,
   auto game = DungeonGame::Replay (seed, segDepth, replayStats,
                                     replayHp, replayMaxHp,
                                     potionList, replayActions,
-                                    constraints, entryDir, entryInventory);
+                                    constraints, entryDir, entryInventory,
+                                    VisitRunSalt (visitId));
 
   /* Verify claimed results match the replay.  If they don't match,
      reject the move entirely — the player must submit an honest proof.

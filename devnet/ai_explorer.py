@@ -340,6 +340,9 @@ def playDungeon (seed, depth, playerInfo, useAi=True):
     str (s["constitution"]), str (s["intelligence"]),
     str (es["equip_attack"]), str (es["equip_defense"]),
     str (potions),
+    # The visit's run salt: monsters and loot are fresh per visit
+    # (ENGINE_BATCH item 19).
+    (playerInfo.get ("active_visit") or {}).get ("run_salt", ""),
   ]
   proc = subprocess.Popen (
     args,

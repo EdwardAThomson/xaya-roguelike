@@ -51,7 +51,8 @@ protected:
     Json::Value moves (Json::arrayValue);
     moves.append (obj);
 
-    MoveProcessor proc (GetHandle (), height, nextVisitId);
+    MoveProcessor proc (GetHandle (), height, nextVisitId,
+                        "blk" + std::to_string (height));
     proc.ProcessAll (moves);
   }
 
@@ -258,6 +259,9 @@ TEST_F (MoveProcessorTests, VisitExistingSegment)
      the host's first step, with the host present from action 0.  */
   EXPECT_EQ (QueryString (
     "SELECT `status` FROM `visits` WHERE `id` = 1"), "active");
+  /* The block it went active in is half of its run salt (item 19).  */
+  EXPECT_EQ (QueryString (
+    "SELECT `started_hash` FROM `visits` WHERE `id` = 1"), "blk400");
   EXPECT_EQ (QueryInt (
     "SELECT `started_height` FROM `visits` WHERE `id` = 1"), 400);
   EXPECT_EQ (QueryInt (
@@ -799,7 +803,10 @@ protected:
 
         setups.push_back (s);
       }
-    return DungeonGame::CreateMulti (seed, depth, setups, constraints);
+    /* The visit's run salt, read back exactly as the GSP does.  */
+    return DungeonGame::CreateMulti (seed, depth, setups, constraints,
+                                     RunSalt (1, QueryString (
+        "SELECT IFNULL(`started_hash`, '') FROM `visits` WHERE `id` = 1")));
   }
 
   /** `rounds` full rounds of waits by both participants.  */
@@ -2388,7 +2395,9 @@ TEST_F (MoveProcessorTests, SurvivalConfirmsSegment)
     potions.push_back ({pid, pqty});
 
   /* Generate a winning proof.  */
-  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk300"));
   ASSERT_TRUE (game.HasSurvived ())
     << "AI failed to reach a gate for seed=" << seed << " depth=" << depth;
 
@@ -2411,6 +2420,19 @@ TEST_F (MoveProcessorTests, SurvivalConfirmsSegment)
   const std::string moveStr = Json::writeString (wb, move);
 
   ProcessMove ("alice", R"({"ec": {"x": 1, "y": 0}})", 300);
+  EXPECT_EQ (QueryString (
+    "SELECT `started_hash` FROM `visits` WHERE `id` = 1"), "blk300");
+
+  /* The same honest run, played without the visit's salt, is the run the
+     segment would have had before item 19: it is not this visit's run.
+     (Its claims differ, so a proof of it would be refused; the real one
+     below is accepted.)  */
+  {
+    const auto unsalted = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+    EXPECT_NE (ActionLogToJson (unsalted.GetActionLog ()),
+               ActionLogToJson (game.GetActionLog ()));
+  }
+
   ProcessMove ("alice", moveStr, 400);
 
   /* Segment survived the run and is now confirmed (permanent).  */
@@ -2451,7 +2473,9 @@ TEST_F (MoveProcessorTests, SurvivalHealScalesWithSegmentClearance)
   for (const auto& [pid, pqty] : GetPlayerPotions (GetHandle (), "alice"))
     potions.push_back ({pid, pqty});
 
-  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk300"));
   ASSERT_TRUE (game.HasSurvived ());
 
   /* A beeline to the gate kills only what stands in the way, so this
@@ -2531,7 +2555,9 @@ TEST_F (MoveProcessorTests, WinningRunPersistsLootAndConsumesPotions)
   for (const auto& [pid, pqty] : GetPlayerPotions (GetHandle (), "alice"))
     potions.push_back ({pid, pqty});
 
-  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk300"));
   ASSERT_TRUE (game.HasSurvived ());
 
   Json::Value xc (Json::objectValue);
@@ -2639,7 +2665,9 @@ TEST_F (MoveProcessorTests, EquipMidRunChangesOutcomeAndPersistsLoadout)
   }
 
   /* Honest baseline run WITHOUT the equip.  */
-  const auto baseGame = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto baseGame = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk300"));
   ASSERT_TRUE (baseGame.HasSurvived ());
 
   /* Same run but equipping the battle_axe as the first action.  */
@@ -2655,7 +2683,8 @@ TEST_F (MoveProcessorTests, EquipMidRunChangesOutcomeAndPersistsLoadout)
     proof.push_back (a);
 
   const auto equipGame = DungeonGame::Replay (seed, depth, stats, hp, maxHp,
-                                               potions, proof, {}, "", entryInv);
+                                               potions, proof, {}, "", entryInv,
+                                               RunSalt (1, "blk300"));
 
   /* The equip (extra turn + higher attack) changed the deterministic
      outcome relative to the baseline.  */
@@ -2728,7 +2757,9 @@ TEST_F (MoveProcessorTests, EquipPhantomRowidRejectsSettlement)
     potions.push_back ({pid, pqty});
 
   /* Honest winning results, but the proof begins with a phantom equip.  */
-  const auto baseGame = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto baseGame = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk300"));
   ASSERT_TRUE (baseGame.HasSurvived ());
 
   Json::Value actions (Json::arrayValue);
@@ -3528,7 +3559,9 @@ TEST_F (MoveProcessorTests, GateWalkFromConfirmedSegmentBanksLoot)
   for (const auto& [pid, pqty] : GetPlayerPotions (GetHandle (), "alice"))
     potions.push_back ({pid, pqty});
 
-  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk400"));
   ASSERT_TRUE (game.HasSurvived ());
   const std::string exitDir = game.GetExitGate ();
   ASSERT_FALSE (exitDir.empty ());

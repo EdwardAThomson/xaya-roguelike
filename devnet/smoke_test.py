@@ -73,6 +73,8 @@ def solveRun (gsp, name, seg_x, seg_y):
       "equip_attack": eff["equip_attack"], "equip_defense": eff["equip_defense"],
     },
     "potions": potions, "entry_direction": "", "constraints": constraints,
+    # Every visit reseeds its monsters and loot (ENGINE_BATCH item 19).
+    "run_salt": (p.get ("active_visit") or {}).get ("run_salt", ""),
   }
   out = subprocess.run ([PLAY_BINARY, "--solve", json.dumps (spec)],
                         capture_output=True, text=True)

@@ -8,6 +8,7 @@
  */
 
 #include "dungeongame.hpp"
+#include "hash.hpp"
 #include "moveprocessor.hpp"
 
 #include <gtest/gtest.h>
@@ -317,6 +318,54 @@ TEST (CoopParityTests, MixedEntrySpawnVector)
                  game.GetPlayerX (1), game.GetPlayerY (1));
   std::printf ("%s\n", buf);
   EXPECT_EQ (std::string (buf), "PARITY-MIXEDGATE p0[14,38] p1[65,29]");
+}
+
+/** Who and what a game starts with: every monster and ground item.  */
+std::string
+Population (const DungeonGame& game)
+{
+  std::ostringstream out;
+  for (const auto& m : game.GetMonsters ())
+    out << m.name << "@" << m.x << "," << m.y << ";";
+  out << "|";
+  for (const auto& g : game.GetGroundItems ())
+    out << g.itemId << "@" << g.x << "," << g.y << "*" << g.quantity << ";";
+  return out.str ();
+}
+
+/**
+ * Fresh per-visit seed (ENGINE_BATCH item 19).  A run salt reseeds only
+ * the game stream: the map is the segment's, tile for tile, while the
+ * monsters and floor loot come out different.  The pinned line is the
+ * salted population, so a TS port that salts differently (or salts the
+ * map) shows up here.
+ */
+TEST (CoopParityTests, FreshVisitSeedVector)
+{
+  const auto setups = CoopFixtureSetups ();
+  const std::string salt = RunSalt (42, "00ab12cd");
+  ASSERT_EQ (salt, "42:00ab12cd");
+
+  const auto plain = DungeonGame::CreateMulti (
+      COOP_FIXTURE_SEED, COOP_FIXTURE_DEPTH, setups);
+  const auto salted = DungeonGame::CreateMulti (
+      COOP_FIXTURE_SEED, COOP_FIXTURE_DEPTH, setups, {}, salt);
+
+  for (int y = 0; y < Dungeon::HEIGHT; y++)
+    for (int x = 0; x < Dungeon::WIDTH; x++)
+      ASSERT_EQ (plain.GetDungeon ().GetTile (x, y),
+                 salted.GetDungeon ().GetTile (x, y))
+          << "the salt moved the map at " << x << "," << y;
+  EXPECT_NE (Population (plain), Population (salted));
+
+  const std::string line = "PARITY-SALT salt=" + salt
+      + " monsters=" + std::to_string (salted.GetMonsters ().size ())
+      + " items=" + std::to_string (salted.GetGroundItems ().size ())
+      + " pop=" + Sha256Hex (Population (salted));
+  std::printf ("%s\n", line.c_str ());
+  EXPECT_EQ (line,
+             "PARITY-SALT salt=42:00ab12cd monsters=12 items=6 "
+             "pop=563f3bd74bccf044c6e9202341a81f4d23f16121ae00fcfac3fa55ba81c9ac50");
 }
 
 /**

@@ -150,6 +150,7 @@ def DuelSpec (gsp, visitId, saltSeed):
   spec = {
     "seed": v["seed"], "depth": v["depth"], "visit_id": visitId,
     "constraints": Constraints (seg), "salt_seed": saltSeed,
+    "run_salt": v.get ("run_salt", ""),
     "players": players,
     # A fog duel is replayed under different rules (SPEC_psi_fog_duels.md),
     # so the tool has to fight it under them too.
@@ -239,6 +240,7 @@ def FarmGold (gsp, playBinary, move, mine, name, seg, entryDir):
     "potions": potions, "entry_direction": entryDir,
     "exit_direction": entryDir, "collect_gold": True,
     "constraints": Constraints (segInfo),
+    "run_salt": (p.get ("active_visit") or {}).get ("run_salt", ""),
   }
   out = subprocess.run ([playBinary, "--solve", json.dumps (spec)],
                         capture_output=True, text=True)

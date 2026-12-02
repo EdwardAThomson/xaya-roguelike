@@ -93,6 +93,12 @@ private:
   /** Next visit ID (monotonic counter, deterministic across nodes).  */
   int64_t& nextVisitId;
 
+  /** Hash of the block being processed (see the constructor).  */
+  const std::string currentHash;
+
+  /** The run salt of a visit: its id and `started_hash` (RunSalt).  */
+  std::string VisitRunSalt (int64_t visitId);
+
   /** Moves the player to a segment coordinate.  */
   void SetPlayerSegment (const std::string& name, const SegmentKey& seg);
 
@@ -407,8 +413,14 @@ protected:
 
 public:
 
-  MoveProcessor (sqlite3* d, unsigned height, int64_t& nextVisId)
-    : MoveParser(d, height), nextVisitId(nextVisId)
+  /**
+   * `blockHash` is the hash of the block being processed.  A visit that
+   * goes active in it records the hash as `started_hash`, the chain's half
+   * of its run salt (ENGINE_BATCH item 19).
+   */
+  MoveProcessor (sqlite3* d, unsigned height, int64_t& nextVisId,
+                 const std::string& blockHash = "")
+    : MoveParser(d, height), nextVisitId(nextVisId), currentHash(blockHash)
   {}
 
   /** Blocks before an open visit expires (not enough players joined).  */

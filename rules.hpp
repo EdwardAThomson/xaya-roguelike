@@ -87,6 +87,13 @@ namespace rog
  *      this round is a plain blocked move, and a travel step onto the
  *      opponent's round-open tile stops the travel.  No pinned duel or fog
  *      vector moves, because none of them contains such a bump.
+ *      Fresh per-visit seed: the game stream (monsters, floor loot, every
+ *      draw of the run) is seeded from seed ":game:" depth ":" RunSalt,
+ *      where the run salt is the visit id and the hash of the block the
+ *      visit went active in (`run_salt` in the RPC).  The map keeps its
+ *      own unsalted stream, so a segment's geography never changes.  The
+ *      pinned fixtures call the engine without a salt and do not move;
+ *      every live visit has one.
  */
 constexpr int RULES_VERSION = 4;
 

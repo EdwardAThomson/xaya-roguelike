@@ -77,6 +77,18 @@ std::string DuelCommitPreimage (int64_t visitId, int round, int participant,
                                  const Action& action,
                                  const std::string& saltHex);
 
+/**
+ * The run salt of a visit (ENGINE_BATCH item 19): "<visitId>:<blockHash>",
+ * where the hash is that of the block in which the visit went active
+ * (`visits.started_hash`).  Passed to the factories below, it is appended
+ * to the game stream's seed, so every visit to a segment gets fresh
+ * monsters and floor loot over the segment's unchanged map.  Neither part
+ * can be chosen: the id is the GSP's counter and the hash is the chain's.
+ * The empty salt is the pre-item-19 stream, kept for the fixtures and for
+ * standalone play.
+ */
+std::string RunSalt (int64_t visitId, const std::string& blockHash);
+
 /** SHA-256 hex of DuelCommitPreimage: what a `commit` entry carries.  */
 std::string DuelCommitHash (int64_t visitId, int round, int participant,
                              const Action& action,
@@ -474,7 +486,8 @@ private:
   static DungeonGame Build (const std::string& seed, int depth,
                             const std::vector<PlayerSetup>& setups,
                             const std::vector<Gate>& constraints, Mode mode,
-                            bool fog = false);
+                            bool fog = false,
+                            const std::string& runSalt = "");
 
 public:
 
@@ -492,14 +505,16 @@ public:
                               const PotionList& startingPotions = {},
                               const std::vector<Gate>& constraints = {},
                               const std::string& entryDir = "",
-                              const EntryInventory& entryInventory = {});
+                              const EntryInventory& entryInventory = {},
+                              const std::string& runSalt = "");
 
   /**
    * Creates a new session with N participants in canonical order.
    */
   static DungeonGame CreateMulti (const std::string& seed, int depth,
                                    const std::vector<PlayerSetup>& setups,
-                                   const std::vector<Gate>& constraints = {});
+                                   const std::vector<Gate>& constraints = {},
+                                   const std::string& runSalt = "");
 
   /**
    * Replays a solo action sequence on a fresh game (original API).
@@ -510,7 +525,8 @@ public:
                               const std::vector<Action>& actions,
                               const std::vector<Gate>& constraints = {},
                               const std::string& entryDir = "",
-                              const EntryInventory& entryInventory = {});
+                              const EntryInventory& entryInventory = {},
+                              const std::string& runSalt = "");
 
   /**
    * Replays a merged multiplayer log on a fresh game.  Stops at the first
@@ -519,7 +535,8 @@ public:
   static DungeonGame ReplayMulti (const std::string& seed, int depth,
                                    const std::vector<PlayerSetup>& setups,
                                    const std::vector<LoggedAction>& actions,
-                                   const std::vector<Gate>& constraints = {});
+                                   const std::vector<Gate>& constraints = {},
+                                   const std::string& runSalt = "");
 
   /**
    * Creates a hostile duel between the participants (SPEC_multiplayer_pvp.md).
@@ -533,7 +550,8 @@ public:
                                   const std::vector<PlayerSetup>& setups,
                                   int64_t visitId,
                                   const std::vector<Gate>& constraints = {},
-                                  bool fog = false);
+                                  bool fog = false,
+                                  const std::string& runSalt = "");
 
   /**
    * Replays a duel's merged log (commit, reveal and action entries) on a
@@ -545,7 +563,8 @@ public:
                                   int64_t visitId,
                                   const std::vector<LoggedAction>& actions,
                                   const std::vector<Gate>& constraints = {},
-                                  bool fog = false);
+                                  bool fog = false,
+                                  const std::string& runSalt = "");
 
   /**
    * Processes one action by participant `actor`.  Returns false (turn not

@@ -83,6 +83,12 @@ CanonicalActionBody (const Action& a)
 }
 
 std::string
+RunSalt (const int64_t visitId, const std::string& blockHash)
+{
+  return std::to_string (visitId) + ":" + blockHash;
+}
+
+std::string
 DuelCommitPreimage (const int64_t visitId, const int round,
                      const int participant, const Action& action,
                      const std::string& saltHex)
@@ -784,7 +790,8 @@ DungeonGame::Create (const std::string& seed, const int depth,
                       const PotionList& startingPotions,
                       const std::vector<Gate>& constraints,
                       const std::string& entryDir,
-                      const EntryInventory& entryInventory)
+                      const EntryInventory& entryInventory,
+                      const std::string& runSalt)
 {
   PlayerSetup setup;
   setup.stats = stats;
@@ -793,22 +800,24 @@ DungeonGame::Create (const std::string& seed, const int depth,
   setup.potions = startingPotions;
   setup.inventory = entryInventory;
   setup.entryDir = entryDir;
-  return CreateMulti (seed, depth, {setup}, constraints);
+  return CreateMulti (seed, depth, {setup}, constraints, runSalt);
 }
 
 DungeonGame
 DungeonGame::CreateMulti (const std::string& seed, const int depth,
                            const std::vector<PlayerSetup>& setups,
-                           const std::vector<Gate>& constraints)
+                           const std::vector<Gate>& constraints,
+                           const std::string& runSalt)
 {
-  return Build (seed, depth, setups, constraints, Mode::Coop);
+  return Build (seed, depth, setups, constraints, Mode::Coop, false,
+                runSalt);
 }
 
 DungeonGame
 DungeonGame::Build (const std::string& seed, const int depth,
                      const std::vector<PlayerSetup>& setups,
                      const std::vector<Gate>& constraints, const Mode mode,
-                     const bool fog)
+                     const bool fog, const std::string& runSalt)
 {
   DungeonGame game;
   game.depth = depth;
@@ -847,9 +856,14 @@ DungeonGame::Build (const std::string& seed, const int depth,
   game.hiddenMoves.assign (setups.size (), Action ());
   game.hiddenPending.assign (setups.size (), 0);
 
-  /* Seed the RNG from the dungeon seed (FNV-1a - cross-language).  */
-  game.rng = std::mt19937 (
-      HashSeed (seed + ":game:" + std::to_string (depth)));
+  /* Seed the RNG from the dungeon seed (FNV-1a - cross-language).  A
+     visit's run salt (ENGINE_BATCH item 19, see RunSalt) makes the
+     monsters and floor loot fresh on every visit; the map is generated
+     from its own stream below and stays the segment's.  */
+  std::string gameSeed = seed + ":game:" + std::to_string (depth);
+  if (!runSalt.empty ())
+    gameSeed += ":" + runSalt;
+  game.rng = std::mt19937 (HashSeed (gameSeed));
 
   /* Generate the dungeon.  When the segment was discovered with a gate
      aligned to its neighbour, regenerate with that same constraint so the
@@ -920,10 +934,11 @@ DungeonGame::Replay (const std::string& seed, const int depth,
                       const std::vector<Action>& actions,
                       const std::vector<Gate>& constraints,
                       const std::string& entryDir,
-                      const EntryInventory& entryInventory)
+                      const EntryInventory& entryInventory,
+                      const std::string& runSalt)
 {
   auto game = Create (seed, depth, stats, hp, maxHp, startingPotions,
-                      constraints, entryDir, entryInventory);
+                      constraints, entryDir, entryInventory, runSalt);
 
   for (const auto& action : actions)
     {
@@ -938,9 +953,10 @@ DungeonGame
 DungeonGame::ReplayMulti (const std::string& seed, const int depth,
                            const std::vector<PlayerSetup>& setups,
                            const std::vector<LoggedAction>& actions,
-                           const std::vector<Gate>& constraints)
+                           const std::vector<Gate>& constraints,
+                           const std::string& runSalt)
 {
-  auto game = CreateMulti (seed, depth, setups, constraints);
+  auto game = CreateMulti (seed, depth, setups, constraints, runSalt);
 
   for (const auto& la : actions)
     {
@@ -956,13 +972,14 @@ DungeonGame::CreateDuel (const std::string& seed, const int depth,
                           const std::vector<PlayerSetup>& setups,
                           const int64_t visitId,
                           const std::vector<Gate>& constraints,
-                          const bool fog)
+                          const bool fog, const std::string& runSalt)
 {
   /* The arena is an ordinary segment: same dungeon, same monsters, same
      ground items (spec section 8).  Only the spawn spacing (section 2d)
      and the round protocol differ, and round 0 opens on its commit step.
      A fog duel clears the arena and spawns out of sight (Build).  */
-  auto game = Build (seed, depth, setups, constraints, Mode::Duel, fog);
+  auto game = Build (seed, depth, setups, constraints, Mode::Duel, fog,
+                     runSalt);
   game.duelVisitId = visitId;
   game.phase = Phase::Commit;
   game.roundIndex = 0;
@@ -976,9 +993,10 @@ DungeonGame::ReplayDuel (const std::string& seed, const int depth,
                           const int64_t visitId,
                           const std::vector<LoggedAction>& actions,
                           const std::vector<Gate>& constraints,
-                          const bool fog)
+                          const bool fog, const std::string& runSalt)
 {
-  auto game = CreateDuel (seed, depth, setups, visitId, constraints, fog);
+  auto game = CreateDuel (seed, depth, setups, visitId, constraints, fog,
+                          runSalt);
 
   for (const auto& la : actions)
     {

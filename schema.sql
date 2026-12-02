@@ -102,6 +102,11 @@ CREATE TABLE IF NOT EXISTS `visits` (
   `status`         TEXT NOT NULL DEFAULT 'open',
   `created_height` INTEGER NOT NULL,
   `started_height` INTEGER NULL,
+  -- Hash of the block in which the visit went active.  With the id it is
+  -- the visit's run salt (dungeongame.hpp RunSalt), which reseeds the
+  -- monsters and floor loot so every visit is freshly populated.  NULL
+  -- until active.
+  `started_hash`   TEXT NULL,
   `settled_height` INTEGER NULL,
   -- Gate (by direction) the player entered this visit through; the replay
   -- and frontend spawn one tile inside it.  NULL = entered via `ec` with no

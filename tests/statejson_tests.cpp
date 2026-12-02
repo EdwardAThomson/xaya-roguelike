@@ -31,7 +31,8 @@ protected:
     Json::Value moves (Json::arrayValue);
     moves.append (obj);
 
-    MoveProcessor proc (GetHandle (), height, nextVisitId);
+    MoveProcessor proc (GetHandle (), height, nextVisitId,
+                        "blk" + std::to_string (height));
     proc.ProcessAll (moves);
   }
 
@@ -164,6 +165,7 @@ TEST_F (StateJsonTests, PlayerActiveVisit)
   EXPECT_EQ (info["active_visit"]["visit_id"].asInt (), 1);
   EXPECT_EQ (info["active_visit"]["segment"]["x"].asInt (), 1);
   EXPECT_EQ (info["active_visit"]["segment"]["y"].asInt (), 0);
+  EXPECT_EQ (info["active_visit"]["run_salt"].asString (), "1:blk300");
 }
 
 // ============================================================
@@ -338,6 +340,7 @@ TEST_F (StateJsonTests, VisitInfoBasic)
   EXPECT_EQ (info["depth"].asInt (), 1);  /* hub distance of (1, 0) */
   EXPECT_EQ (info["status"].asString (), "active");
   EXPECT_EQ (info["created_height"].asInt (), 300);
+  EXPECT_EQ (info["run_salt"].asString (), "1:blk300");
 
   const auto& parts = info["participants"];
   ASSERT_EQ (parts.size (), 2u);

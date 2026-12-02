@@ -523,14 +523,16 @@ protected:
     Json::Value moves (Json::arrayValue);
     moves.append (obj);
 
-    MoveProcessor proc (GetHandle (), height, nextVisitId);
+    MoveProcessor proc (GetHandle (), height, nextVisitId,
+                        "blk" + std::to_string (height));
     proc.ProcessAll (moves);
   }
 
   /** Runs only the timeout pass for a block at `height`.  */
   void RunTimeouts (const unsigned height)
   {
-    MoveProcessor proc (GetHandle (), height, nextVisitId);
+    MoveProcessor proc (GetHandle (), height, nextVisitId,
+                        "blk" + std::to_string (height));
     proc.ProcessAll (Json::Value (Json::arrayValue));
   }
 
@@ -1409,7 +1411,8 @@ protected:
         setups.push_back (s);
       }
     return DungeonGame::CreateDuel (seed, depth, setups, 1, constraints,
-                                    Fog ());
+                                    Fog (), RunSalt (1, QueryString (
+        "SELECT IFNULL(`started_hash`, '') FROM `visits` WHERE `id` = 1")));
   }
 
   /**
