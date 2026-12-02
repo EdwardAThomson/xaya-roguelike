@@ -502,10 +502,11 @@ StateJsonExtractor::GetVisitInfo (const int64_t visitId) const
   /* Participants.  */
   Json::Value participants (Json::arrayValue);
   Json::Value entryDirs (Json::objectValue);
+  Json::Value joinedAt (Json::objectValue);
   sqlite3_prepare_v2 (db,
-    "SELECT `name`, COALESCE(`entry_direction`, '')"
+    "SELECT `name`, COALESCE(`entry_direction`, ''), `joined_at_action`"
     " FROM `visit_participants`"
-    " WHERE `visit_id` = ?1 ORDER BY `joined_height`",
+    " WHERE `visit_id` = ?1 ORDER BY `joined_height`, `name`",
     -1, &stmt, nullptr);
   sqlite3_bind_int64 (stmt, 1, visitId);
 
@@ -519,10 +520,17 @@ StateJsonExtractor::GetVisitInfo (const int64_t visitId) const
          segments, so each has their own).  */
       entryDirs[pName]
           = reinterpret_cast<const char*> (sqlite3_column_text (stmt, 1));
+      /* Where in the merged log each walked in (coop spec section 12): 0
+         from the start, -1 joined a run in progress and still pending the
+         host's next checkpoint.  Canonical order is this, then name, over
+         everyone not pending.  */
+      joinedAt[pName] = static_cast<Json::Int64> (
+          sqlite3_column_int64 (stmt, 2));
     }
   sqlite3_finalize (stmt);
   res["participants"] = participants;
   res["entry_directions"] = entryDirs;
+  res["joined_at"] = joinedAt;
 
   /* Settlement confirms on file (spec section 7): name -> log hash.  The
      settling client polls this to learn when every other participant's

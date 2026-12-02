@@ -205,6 +205,14 @@ public:
     EntryInventory inventory;
     /** Entry gate direction ("" = spawn at the room centre).  */
     std::string entryDir;
+    /**
+     * Merged-log position at which this participant walks in (co-op join
+     * in progress, SPEC_multiplayer_coop.md section 12).  0 = present from
+     * the start, which is every participant of every run before Phase 5.
+     * A positive value leaves them pending, off the board, until the log
+     * reaches exactly that length.  Duels never set it.
+     */
+    int joinAt = 0;
   };
 
 private:
@@ -235,6 +243,12 @@ private:
     /** Marked absent by an abandonment settle (spec section 11): inactive
         from that point on, banked as a forfeit.  */
     bool absent = false;
+    /** Joined a run in progress and not yet walked in (spec section 12):
+        inactive, off the board, until the log reaches `joinAt`.  */
+    bool pending = false;
+    int joinAt = 0;
+    /** Kept for the late placement of a pending participant.  */
+    std::string entryDir;
     std::string exitGate;  /* direction of exit gate, or "" */
     /** Damage dealt to other participants (duels only).  Deliberately NOT
         part of `damageDealt`: the co-op pools split by damage dealt to
@@ -377,7 +391,7 @@ private:
   bool IsActive (int i) const
   {
     const auto& p = players[i];
-    return !p.dead && !p.exited && !p.absent;
+    return !p.dead && !p.exited && !p.absent && !p.pending;
   }
 
   /** First active participant index, or -1 if none.  */
@@ -427,8 +441,14 @@ private:
   void PlayerDied (int i);
 
   /** Places participant i on entry (spec §2a: gate spawn or deterministic
-      ring scan around the room centre; draws no RNG).  */
-  void PlacePlayer (int i, const std::string& entryDir);
+      ring scan around the room centre; draws no RNG).  `late` is a join in
+      progress: every active participant and every living monster is then
+      in the way, not only the participants placed before i.  */
+  void PlacePlayer (int i, const std::string& entryDir, bool late = false);
+
+  /** Walks in every pending participant whose join index the log has just
+      reached (spec section 12).  Logs nothing and moves no turn.  */
+  void ActivateDue ();
 
   /**
    * Duel spawn spacing (pvp spec section 2d): puts participant i on the
@@ -537,6 +557,7 @@ public:
    */
   void MarkAbsent (int i);
   bool IsPlayerAbsent (int i) const { return players[i].absent; }
+  bool IsPlayerPending (int i) const { return players[i].pending; }
 
   /* Duel accessors (SPEC_multiplayer_pvp.md).  */
   bool IsDuel () const { return mode == Mode::Duel; }

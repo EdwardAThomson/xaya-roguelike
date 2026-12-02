@@ -68,8 +68,19 @@ namespace rog
  *      so no existing vector moves.  The bump is still required: a
  *      version 2 client can JOIN a fog duel it has no rules for, and
  *      would play a run this GSP rejects.
+ *   4  The Phase 5 batch (docs/ENGINE_BATCH_checklist.md), one bump for
+ *      all of it.  Join in progress (SPEC_multiplayer_coop.md section 12):
+ *      a co-op participant may carry a join index, and is pending -- off
+ *      the board, no turns, ignored by monsters and by the spawn clear --
+ *      until the merged log reaches exactly that length, when they are
+ *      placed at their entry gate by a ring scan that treats every active
+ *      participant and living monster as occupied; and canonical
+ *      participant order becomes join index, then name, so a late joiner
+ *      never renumbers a checkpointed action.  Every participant of a run
+ *      without a late joiner has index 0, so those replay exactly as under
+ *      version 3 and no existing vector moves for this item.
  */
-constexpr int RULES_VERSION = 3;
+constexpr int RULES_VERSION = 4;
 
 /**
  * History:

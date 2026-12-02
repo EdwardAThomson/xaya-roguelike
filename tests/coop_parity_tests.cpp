@@ -341,5 +341,125 @@ TEST (CoopParityTests, SettleLogHashVector)
              "892bdea5bc97abd2bc0d0b4991d445aaf42c6d5ee7e68fa572ec5e1ea3d81ffd");
 }
 
+/* Join in progress (spec section 12).  The co-op fixture's two players,
+   both through the south gate, but participant 1 joins Alice's run in
+   progress at JOIN_AT: until then Alice is alone (a round is one action),
+   she is standing on the gate mouth when Bob walks in, so he takes the
+   late ring scan, and from then on rounds are two actions with Bob after
+   Alice.  Then both walk to the north gate (pinned once from a scripted
+   BFS policy; the first post-join wait is Alice blocked by Bob).  */
+constexpr int JOIN_AT = 6;
+const char* const JOIN_FIXTURE_LOG =
+  "0 wait;0 wait;0 wait;0 wait;0 wait;0 wait;0 wait;1 move 0 -1;"
+  "0 move 0 -1;1 move 0 -1;0 move 0 -1;1 move 0 -1;0 move 0 -1;1 move 0 -1;"
+  "0 move 0 -1;1 move 0 -1;0 move 0 -1;1 move 0 -1;0 move 0 -1;1 move 1 -1;"
+  "0 move 0 -1;1 move 1 -1;0 move 1 -1;1 move 1 -1;0 move 1 -1;1 move 1 0;"
+  "0 move 1 -1;1 move 1 -1;0 move 1 0;1 move 1 -1;0 move 1 -1;1 move 1 -1;"
+  "0 move 1 -1;1 move 1 -1;0 move 1 -1;1 move -1 -1;0 move 1 -1;"
+  "1 move 1 -1;0 move -1 -1;1 move 0 -1;0 move 1 -1;1 move 0 -1;"
+  "0 move 0 -1;1 move 0 -1;0 move 0 -1;1 move 0 -1;0 move 0 -1;1 move 1 -1;"
+  "0 move 0 -1;1 move 1 -1;0 move 1 -1;1 move 1 -1;0 move 1 -1;1 move 0 -1;"
+  "0 move 1 -1;1 move 0 -1;0 move 0 -1;1 move 1 -1;0 move 0 -1;1 move 1 0;"
+  "0 move 1 -1;1 move 1 0;0 move 1 0;1 move 1 0;0 move 1 0;1 move 1 0;"
+  "0 move 1 0;1 move 1 0;0 move 1 0;1 move 1 0;0 move 1 0;1 move 1 0;"
+  "0 move 1 0;1 move 1 0;0 move 1 0;1 move 1 0;0 move 1 0;1 move 1 0;"
+  "0 move 1 0;1 move 1 0;0 move 1 0;1 move 1 -1;0 move 1 0;1 move 0 -1;"
+  "0 move 1 -1;1 move 1 -1;0 move 0 -1;1 move 1 -1;0 move 1 -1;1 move 0 -1;"
+  "0 move 1 -1;1 move 1 -1;0 move 0 -1;1 move 0 -1;0 move 1 -1;1 move 0 -1;"
+  "0 move 0 -1;1 move 0 -1;0 move 0 -1;1 move 0 -1;0 move 0 -1;"
+  "1 move -1 -1;0 move 0 -1;1 move -1 0;0 move -1 -1;1 move -1 -1;"
+  "0 move -1 0;1 gate;0 move -1 -1;0 gate;";
+
+TEST (CoopParityTests, JoinInProgressVector)
+{
+  auto setups = CoopFixtureSetups ();
+  setups[0].entryDir = "south";
+  setups[1].entryDir = "south";
+  setups[1].joinAt = JOIN_AT;
+
+  const auto log = ParseCanonicalLog (JOIN_FIXTURE_LOG);
+  ASSERT_EQ (log.size (), 110u);
+
+  /* Step through by hand to pin the walk-in itself.  */
+  auto game = DungeonGame::CreateMulti (COOP_FIXTURE_SEED, COOP_FIXTURE_DEPTH,
+                                         setups);
+  std::string spawn;
+  for (size_t k = 0; k < log.size (); k++)
+    {
+      EXPECT_EQ (game.IsPlayerPending (1), static_cast<int> (k) < JOIN_AT);
+      ASSERT_TRUE (game.ProcessAction (log[k].actor, log[k].action))
+          << "entry " << k;
+      if (static_cast<int> (k) + 1 == JOIN_AT)
+        {
+          char buf[96];
+          std::snprintf (buf, sizeof (buf), "p0[%d,%d] p1[%d,%d]",
+                         game.GetPlayerX (0), game.GetPlayerY (0),
+                         game.GetPlayerX (1), game.GetPlayerY (1));
+          spawn = buf;
+        }
+    }
+  ASSERT_TRUE (game.IsGameOver ());
+
+  /* ReplayMulti, which is what the GSP runs, reaches the same place.  */
+  auto replay = DungeonGame::ReplayMulti (COOP_FIXTURE_SEED,
+                                           COOP_FIXTURE_DEPTH, setups, log);
+  ASSERT_EQ (replay.GetMergedLog ().size (), log.size ());
+  EXPECT_EQ (replay.GetPlayerX (1), game.GetPlayerX (1));
+  EXPECT_EQ (replay.GetPlayerY (1), game.GetPlayerY (1));
+
+  std::vector<int64_t> damages;
+  for (int i = 0; i < game.GetPlayerCount (); i++)
+    damages.push_back (game.GetDamageDealt (i));
+  const auto xpShares = SplitPool (game.GetXpPool (), damages);
+  const auto goldShares = SplitPool (game.GetKillGoldPool (), damages);
+
+  std::string line = "PARITY-COOP-JOIN at=" + std::to_string (JOIN_AT)
+                   + " spawn " + spawn;
+  for (int i = 0; i < game.GetPlayerCount (); i++)
+    {
+      char buf[256];
+      std::snprintf (buf, sizeof (buf),
+                     " p%d[survived=%d xp=%lld gold=%lld kills=%d hp=%d"
+                     " dmg=%d exit=%s]",
+                     i, game.HasPlayerExited (i) ? 1 : 0,
+                     static_cast<long long> (xpShares[i]),
+                     static_cast<long long> (game.GetTotalGold (i)
+                                             + goldShares[i]),
+                     game.GetTotalKills (i), game.GetPlayerHp (i),
+                     game.GetDamageDealt (i), game.GetExitGate (i).c_str ());
+      line += buf;
+    }
+  line += " turns=" + std::to_string (game.GetTurnCount ());
+  line += " hash=" + SettleLogHash (COOP_FIXTURE_VISIT_ID, log);
+  std::printf ("%s\n", line.c_str ());
+
+  EXPECT_EQ (line,
+             "PARITY-COOP-JOIN at=6 spawn p0[25,38] p1[25,37]"
+             " p0[survived=1 xp=0 gold=0 kills=0 hp=74 dmg=0 exit=north]"
+             " p1[survived=1 xp=0 gold=0 kills=0 hp=100 dmg=0 exit=north]"
+             " turns=110 hash=36e95278c47f137df1c57db9e02dad0f9bee18009f215f886c0d02b092fa0434");
+}
+
+/**
+ * A pending participant who is marked absent before their join index is
+ * cancelled (an abandonment settle from a checkpoint before the walk-in):
+ * they never reach the board and the run carries on as Alice's alone.
+ */
+TEST (CoopParityTests, JoinCancelledBeforeWalkIn)
+{
+  auto setups = CoopFixtureSetups ();
+  setups[1].joinAt = 3;
+  auto game = DungeonGame::CreateMulti (COOP_FIXTURE_SEED, COOP_FIXTURE_DEPTH,
+                                         setups);
+  Action wait;
+  wait.type = Action::Type::Wait;
+  ASSERT_TRUE (game.ProcessAction (0, wait));
+  game.MarkAbsent (1);
+  for (int k = 0; k < 5; k++)
+    ASSERT_TRUE (game.ProcessAction (0, wait));
+  EXPECT_TRUE (game.IsPlayerPending (1));
+  EXPECT_FALSE (game.IsPlayerActive (1));
+}
+
 } // anonymous namespace
 } // namespace rog

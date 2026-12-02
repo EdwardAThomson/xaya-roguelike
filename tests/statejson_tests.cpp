@@ -283,7 +283,7 @@ TEST_F (StateJsonTests, ListVisitsAll)
   EXPECT_EQ (vis[0]["segment"]["x"].asInt (), 1);
   EXPECT_EQ (vis[0]["segment"]["y"].asInt (), 0);
   EXPECT_EQ (vis[0]["initiator"].asString (), "alice");
-  EXPECT_EQ (vis[0]["status"].asString (), "open");
+  EXPECT_EQ (vis[0]["status"].asString (), "active");
   EXPECT_EQ (vis[0]["players"].asInt (), 1);
 
   EXPECT_EQ (vis[1]["id"].asInt (), 2);
@@ -297,7 +297,8 @@ TEST_F (StateJsonTests, ListVisitsFiltered)
   ProcessMove ("alice", R"({"r": {}})");
   ProcessMove ("alice", R"({"d": {"depth": 1, "dir": "east"}})", 200);
   Execute ("UPDATE `segments` SET `confirmed` = 1 WHERE `world_x` = 1 AND `world_y` = 0");
-  ProcessMove ("alice", R"({"v": {"dir": "east"}})", 300);
+  /* Only a duel waits in a lobby; a co-op run is live at once.  */
+  ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel"}})", 300);
 
   auto open = Extractor ().ListVisits ("open");
   EXPECT_EQ (open.size (), 1u);
@@ -335,13 +336,19 @@ TEST_F (StateJsonTests, VisitInfoBasic)
   EXPECT_EQ (info["initiator"].asString (), "alice");
   EXPECT_EQ (info["seed"].asString (), "myseed");
   EXPECT_EQ (info["depth"].asInt (), 1);  /* hub distance of (1, 0) */
-  EXPECT_EQ (info["status"].asString (), "open");
+  EXPECT_EQ (info["status"].asString (), "active");
   EXPECT_EQ (info["created_height"].asInt (), 300);
 
   const auto& parts = info["participants"];
   ASSERT_EQ (parts.size (), 2u);
   EXPECT_EQ (parts[0].asString (), "alice");
   EXPECT_EQ (parts[1].asString (), "bob");
+
+  /* Bob joined the run in progress and is pending until Alice's next
+     checkpoint (coop spec section 12); a client needs this to know when,
+     and at which action, he walks in.  */
+  EXPECT_EQ (info["joined_at"]["alice"].asInt (), 0);
+  EXPECT_EQ (info["joined_at"]["bob"].asInt (), -1);
 
   /* No results yet.  */
   EXPECT_FALSE (info.isMember ("results"));
@@ -354,7 +361,7 @@ TEST_F (StateJsonTests, VisitInfoConfirms)
   ProcessMove ("alice", R"({"d": {"depth": 3, "dir": "east"}})", 200, "myseed");
   Execute ("UPDATE `segments` SET `confirmed` = 1, `max_players` = 2"
            " WHERE `world_x` = 1 AND `world_y` = 0");
-  ProcessMove ("alice", R"({"v": {"dir": "east"}})", 300);
+  ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel"}})", 300);
   ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);
 
   /* Activating the visit records an opening confirm at length 0 for BOTH

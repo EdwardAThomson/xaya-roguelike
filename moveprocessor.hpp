@@ -238,6 +238,15 @@ private:
    */
   void RecordActivationConfirms (int64_t visitId);
 
+  /**
+   * Pins every pending join of a co-op run in progress to the length of the
+   * host's confirm just recorded, and gives each joiner an implicit opening
+   * confirm at that length (SPEC_multiplayer_coop.md section 12).  Does
+   * nothing for a confirm from anyone but the host.
+   */
+  void ResolvePendingJoins (const std::string& name, int64_t visitId,
+                            const std::string& hash, int64_t len);
+
   void RefundPot (int64_t visitId);
 
   /**

@@ -150,6 +150,14 @@ CREATE TABLE IF NOT EXISTS `visit_participants` (
   -- What THIS participant escrowed on entering a duel.  Refunds pay each
   -- participant their own amount back; 0 for every co-op participant.
   `stake`         INTEGER NOT NULL DEFAULT 0,
+  -- Merged-log position at which this participant walked into the run
+  -- (SPEC_multiplayer_coop.md section 12).  0 = present from the start,
+  -- which is every host and every participant of a run that filled before
+  -- it began.  A co-op join against a run already in progress inserts -1,
+  -- pending, and the host's next settle-confirm resolves it to that
+  -- confirm's length.  Canonical participant order is this column, then
+  -- `name`, so a late joiner never renumbers anyone already in the log.
+  `joined_at_action` INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (`visit_id`, `name`)
 );
 
@@ -195,6 +203,11 @@ CREATE TABLE IF NOT EXISTS `settle_confirms` (
   -- the whole log at the end; SPEC_multiplayer_coop.md section 11).
   `len`       INTEGER NOT NULL DEFAULT 0,
   `height`    INTEGER NOT NULL,
+  -- 1 for the confirm the GSP records on a late joiner's behalf when their
+  -- join resolves (spec section 12): it lets the others abandon a joiner
+  -- who never shows up, but it is not consent, so an ordinary settle may
+  -- not rely on it.  Replaced by the joiner's own first `sc`.
+  `implicit`  INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (`visit_id`, `name`)
 );
 

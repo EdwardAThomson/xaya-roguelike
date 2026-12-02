@@ -864,10 +864,16 @@ MoveParser::HandleJoin (const std::string& name, const Json::Value& op)
         }
     }
 
-  if (status != "open")
+  /* A co-op run is active from the host's first step and a neighbour may
+     walk in at any point (SPEC_multiplayer_coop.md section 12).  A duel
+     still has to be open: its escrow and its per-round reseed assume both
+     parties from round zero.  */
+  const bool joinable
+      = status == "open" || (status == "active" && visitMode == "coop");
+  if (!joinable)
     {
-      LOG (WARNING) << "Visit " << visitId << " is not open (status: "
-                    << status << ")";
+      LOG (WARNING) << "Visit " << visitId << " cannot be joined (status: "
+                    << status << ", mode: " << visitMode << ")";
       return;
     }
 
@@ -952,6 +958,30 @@ MoveParser::HandleLeave (const std::string& name, const Json::Value& op)
   const std::string initiator
       = reinterpret_cast<const char*> (sqlite3_column_text (stmt, 1));
   sqlite3_finalize (stmt);
+
+  /* A joiner still pending on a co-op run in progress (spec section 12)
+     may walk away too: they are not in the log yet, and the host's
+     checkpoint that would place them may never come.  Without this, a
+     host whose client died would hold them in the visit for good.  */
+  if (status == "active")
+    {
+      sqlite3_prepare_v2 (db,
+        "SELECT COUNT(*) FROM `visit_participants`"
+        " WHERE `visit_id` = ?1 AND `name` = ?2"
+        "   AND `joined_at_action` = -1",
+        -1, &stmt, nullptr);
+      sqlite3_bind_int64 (stmt, 1, visitId);
+      sqlite3_bind_text (stmt, 2, name.c_str (), -1, SQLITE_TRANSIENT);
+      sqlite3_step (stmt);
+      const bool pendingJoiner = sqlite3_column_int64 (stmt, 0) > 0;
+      sqlite3_finalize (stmt);
+
+      if (pendingJoiner && name != initiator)
+        {
+          ProcessLeave (name, visitId);
+          return;
+        }
+    }
 
   if (status != "open")
     {
@@ -1224,12 +1254,15 @@ MoveParser::HandleSettleConfirm (const std::string& name,
     }
   const int64_t len = op["n"].asInt64 ();
 
-  /* Visit must exist and be active, and the sender a participant.  */
+  /* Visit must exist and be active, and the sender a participant who has
+     walked in: a join still pending resolution (spec section 12) has no
+     place in the log yet, so there is nothing for them to consent to.  */
   sqlite3_stmt* stmt;
   sqlite3_prepare_v2 (db,
     "SELECT v.`status`,"
     " (SELECT COUNT(*) FROM `visit_participants`"
-    "  WHERE `visit_id` = v.`id` AND `name` = ?2)"
+    "  WHERE `visit_id` = v.`id` AND `name` = ?2"
+    "    AND `joined_at_action` >= 0)"
     " FROM `visits` v WHERE v.`id` = ?1",
     -1, &stmt, nullptr);
   sqlite3_bind_int64 (stmt, 1, visitId);
