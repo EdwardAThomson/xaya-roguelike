@@ -187,11 +187,19 @@ implemented rules are defensible in isolation but wrong at the table:
       `BANKING_VERSION` for group D and for asymmetric stakes. _Done:
       `RULES_VERSION` 4 for all of A to D (D changes the replay too) and
       `BANKING_VERSION` 5 for group D's change to what a run pays per head._
-- [ ] **24. Both suites, then the devnet.** `ctest` here and `npm test` in
+- [x] **24. Both suites, then the devnet.** `ctest` here and `npm test` in
       the frontend, then `devnet/smoke_test.py` plus a two-client join-in-
-      progress run.
+      progress run. _Done: 360/360 and `npm test` green; `smoke_test.py`
+      and `adversarial_test.py` (64/64) pass; the frontend's two-browser
+      `npm run coop` passes with bob joining alice's active visit in
+      progress, a settled run and an abandonment. The devnet run turned up
+      two harness issues, both fixed: `duel.FarmGold` now retries in a new
+      visit when a salted sweep is lethal and settles with SendMove's gas,
+      and the client's `waitForMove` no longer reports an applied move as
+      rejected on a busy chain._
 - [ ] **25. Genesis reset**, and update `ROADMAP.md` and the spec status
-      lines.
+      lines. _ROADMAP and the spec status lines are done; the genesis reset
+      is a deployment step, left for whoever deploys this._
 
 ## Sequencing
 
