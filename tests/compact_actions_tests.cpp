@@ -146,23 +146,28 @@ TEST (CompactActionsTests, MalformedRejected)
 /* Pinned compact form of the co-op parity fixture (coop_parity_tests.cpp),
    in the canonical run-length form the frontend encoder emits.  */
 const char* const COOP_FIXTURE_COMPACT =
-  "0:e3,weapon;1:w;0:m6;1:m6;0:m6;1:m8;0:m6;1:m8;0:m9;1:m2;0:m8;1:m3;0:m8;"
-  "1:m3;0:m8;1:m6;0:uhealth_potion;1:m6;0:m8;1:m6;0:m6;1:m6;0:m6;1:m6;0:m6;"
-  "1:m6;0:m6;1:p;0:m6;1:m6;0:m6;1:m6;0:m6;1:m6;0:m6;1:m6;0:m6;1:m6;0:m6;"
-  "1:m6;0:m6;1:m6;0:m6;1:m6;0:m6;1:m6;0:m6;1:m6;0:m3;1:m6;0:m9;1:m9;0:m9;"
-  "1:m9;0:m8;1:m9;0:m8;1:m8;0:m6;1:m9;0:m9;1:m9;0:m9;1:m8;0:m8;1:m8;0:m9;"
-  "1:m8;0:m7;1:m8;0:m1;1:m8;0:m1;1:m8;0:m1;1:m8;0:m1;1:m8;0:m1;1:m8;0:m4;"
-  "1:m2;0:m1;1:m2;0:m1;1:m2;0:m1;1:m3;0:m2;1:m3;0:m2;1:m3;0:m2;1:m3;0:m2;"
-  "1:m6;0:m2;1:m6;0:m2;1:m6;0:m2;1:m6;0:m2;1:m6;0:g;1:m6;1:uhealth_potion;"
-  "1:m6;1:m4*13;1:m1*2;1:m2*8;1:g";
+  "0:e3,weapon;1:w;0:m2;1:m2;0:m3;1:m3;0:p;1:m9;0:m8;1:m6;0:m9;1:w;0:m6;"
+  "1:m9;0:m9;1:m6;0:m8;1:w;0:m8;1:w;0:uhealth_potion;1:w;0:m8;1:w;0:m3;"
+  "1:w;0:m9;1:m9;0:m9;1:m9;0:m3;1:m9;0:m3;1:m3;0:m6;1:m3;0:m6;1:m6;0:m6;"
+  "1:m6;0:m6;1:m6;0:m6;1:m6;0:m6;1:m6;0:m9;1:m6;0:m6;1:m9;0:m6;1:m6;0:m6;"
+  "1:m6;0:m6;1:m6;0:m9;1:m6;0:m9;1:w;0:m9;1:w;0:m9;1:w;0:m6;1:w;0:m6;1:w;"
+  "0:m9;1:m9;0:m9;1:m9;0:m9;1:m9;0:m6;1:w;0:m6;1:w;0:m6;1:w;0:m8;1:w;"
+  "0:m8;1:w;0:m8;1:w;0:m8;1:w;0:m9;1:m9;0:m6;1:m9;0:m9;1:m6;0:m8;1:m9;"
+  "0:m9;1:m3;0:m6;1:m3;0:p;1:m3;0:m7;1:m3;0:m7;1:m8;0:m7;1:m7;0:m8;1:m7;"
+  "0:m9;1:m7;0:m8;1:m8;0:m8;1:m8;0:m9;1:m8;0:m6;1:m8;0:m6;1:m8;0:m6;1:m7;"
+  "0:m6;1:m4;0:m6;1:m4;0:m6;1:m4;0:m6;1:m4;0:m6;1:m4;0:m6;1:m4;0:m6;1:m4;"
+  "0:m6;1:m4;0:m6;1:m4;0:m6;1:m4;0:m6;1:m4;0:m6;1:m4;0:m6;1:m4;0:m9;1:p;"
+  "0:m8;1:m4;0:m9;1:p;0:m9;1:m4;0:m8;1:m4;0:m9;1:m4;0:m8;1:m4;0:m8;1:m4;"
+  "0:m8;1:m4;0:m8;1:m4;0:m7;1:m4;0:m4;1:m4;0:m7;1:m4;0:g;1:m4*4;1:m7;"
+  "1:m8*2;1:m9;1:m6*2;1:m9;1:m8*2;1:m7;1:m4*5;1:p;1:m4;1:g";
 
 TEST (CompactActionsTests, CoopFixtureRoundTrip)
 {
   const auto log = Parse (COOP_FIXTURE_COMPACT, true);
-  ASSERT_EQ (log.size (), 132u);
+  ASSERT_EQ (log.size (), 199u);
   /* Same consent hash as the canonical form of the fixture.  */
   EXPECT_EQ (SettleLogHash (7, log),
-             "3d92df40b001849551cc05dd5efc77905a9fe9dc59c92e46313e639425b6ab71");
+             "ce9e62f789a81ad0953721481348e0b2a9cd865f5aa05137ec9d88d8b4f93ee3");
 }
 
 } // anonymous namespace
