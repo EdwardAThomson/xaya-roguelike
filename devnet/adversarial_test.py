@@ -177,6 +177,8 @@ class Ctx:
       "potions": potions,
       "entry_direction": "",   # tests enter via `ec` (centre spawn)
       "constraints": constraints,
+      # Every visit reseeds its monsters and loot (ENGINE_BATCH item 19).
+      "run_salt": (p.get ("active_visit") or {}).get ("run_salt", ""),
     }
     out = subprocess.run ([PLAY_BINARY, "--solve", json.dumps (spec)],
                           capture_output=True, text=True)
@@ -777,7 +779,8 @@ def test_duel_cheats (c):
     c.move (name, {"r": {}})
   c.mine ()
   for name in ("duela", "duelb"):
-    duel.FarmGold (c.gsp, PLAY_BINARY, c.move, c.mine, name, SEG1, "west")
+    duel.FarmGold (c.gsp, PLAY_BINARY, c.move, c.mine, name, SEG1, "west",
+        settle=lambda n, d: duel.SendMove (c.env, n, d))
 
   stakeA = c.player ("duela")["gold"] // 2
   stakeB = c.player ("duelb")["gold"] // 2
@@ -884,7 +887,8 @@ def test_fog_duel_cheats (c):
     c.move (name, {"r": {}})
   c.mine ()
   for name in ("foga", "fogb"):
-    duel.FarmGold (c.gsp, PLAY_BINARY, c.move, c.mine, name, SEG1, "west")
+    duel.FarmGold (c.gsp, PLAY_BINARY, c.move, c.mine, name, SEG1, "west",
+        settle=lambda n, d: duel.SendMove (c.env, n, d))
   stakeA = c.player ("foga")["gold"] // 2
   stakeB = c.player ("fogb")["gold"] // 2
 

@@ -99,7 +99,8 @@ RoguelikeLogic::UpdateState (xaya::SQLiteDatabase& db,
         }
       sqlite3_finalize (stmt);
 
-      MoveProcessor proc (handle, height, nextVisId);
+      MoveProcessor proc (handle, height, nextVisId,
+                          blockData["block"]["hash"].asString ());
       proc.ProcessAll (blockData["moves"]);
 
       /* Persist the counter for the next block.  */

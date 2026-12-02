@@ -147,7 +147,12 @@ parked, with reasons.
       is one action that walks up to 8 tiles. `RULES_VERSION` 2 (the
       frontend's `CLIENT_RULES_VERSION` matches). The hosted sandbox still
       needs its paired redeploy and genesis reset to pick this up
-- [ ] Phase 5, the rest: join a run already in progress, plus the consensus
+- [x] Phase 5, the rest. **Built on `claude/project-thread-19iycq` in both
+      repos, December 2026; not merged yet.** Join a run in progress, co-op
+      swap, duel bumps judged at round open, a fresh seed per visit, and
+      monster count scaled with the party (`base * (n + 1) / 2`).
+      `RULES_VERSION` 4, `BANKING_VERSION` 5. Needs the sandbox's genesis
+      reset on deploy. Original note: join a run already in progress, plus the consensus
       changes that two days of play turned up. Hosting a co-op run currently
       trades a live run for an empty lobby; participants cannot walk past
       each other in a corridor; and monster count does not scale with party

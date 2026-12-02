@@ -389,7 +389,11 @@ cut a live partner out.
 
 ## 12. Join in progress (Phase 5)
 
-_Status: DESIGN, adopted 2026-09-18, not implemented._
+_Status: implemented on branch `claude/project-thread-19iycq` in both repos
+(December 2026), `RULES_VERSION` 4. Three details settled while building it
+are written into the bullets below: late joiners sort last, a joiner the log
+never reaches is released, and the joiner's opening confirm only allows
+abandonment._
 
 Section 8a made hosting "a gate-walk that waits": the host settles their
 current run, opens a visit, and then stands outside any dungeon until
@@ -450,14 +454,43 @@ does their own walking exactly as in section 8a.
   same way two simultaneous entrants are. Rounds go from one action to two
   by themselves, because the turn cycle already skips inactive
   participants. Activating logs nothing: the split point is
-  `joined_at_action`, exactly as section 11's is `solo_from`.
+  `joined_at_action`, exactly as section 11's is `solo_from`. Two details,
+  as built: the late ring scan treats every active participant AND every
+  living monster as occupied (a joiner never lands on a monster), and
+  activation does not move the turn pointer, so the joiner first acts the
+  next time the cycle reaches their index.
+- **Canonical order, amended.** Participants are ordered by
+  `joined_at_action`, then by name, rather than by name alone. A late
+  joiner therefore always sorts after everyone already present, so their
+  arrival never renumbers an actor index that a checkpoint has already
+  hashed. Everyone present from the start has index 0, so a run without a
+  late joiner orders exactly as before.
+- **A joiner the log never reaches.** If the run settles before reaching a
+  joiner's index (or before the host ever checkpoints), the joiner never
+  entered: they get no result, no reward and no penalty, their row is
+  deleted, and they are free. A pending joiner may also `l` the visit.
+- **The joiner's consent.** Resolving the join also records a confirm for
+  the joiner at their join index, marked implicit, so a joiner who never
+  runs a client sits inside the section 11 staleness machinery. An implicit
+  confirm is only good for abandonment (`solo_from`): a plain settle still
+  needs the joiner's own `sc`. Otherwise the host could pin the join and
+  settle at once, banking the joiner a forfeit they never consented to.
+- **Monster scaling (ENGINE_BATCH item 18).** A co-op run spawns
+  `base * (n + 1) / 2` monsters for the n participants present at the start
+  (base is `8 + depth * 2`, the solo count). A joiner brings their seat's
+  share at activation: the difference between the counts for n and n - 1
+  entered, drawn from the game stream, never on a living monster and never
+  within Manhattan 5 of anyone active. The opening clear is around each
+  entry spot rather than each participant, so a party at one gate clears
+  one patch.
 - **Setups need no snapshot.** Stat and inventory moves are frozen for the
   whole of any visit, so a joiner's on-chain state at settlement is the
   state they walked in with, exactly as the host's is. The replay keeps
   building `PlayerSetup` from current player state.
 - **Rewards need no special case.** The section 5a pools split by damage
   dealt, so a late arrival earns proportionally less by construction. There
-  is no participation bonus and no scaling by time present.
+  is no participation bonus and no scaling by time present (the population
+  scales with the party, above, but the split rule does not change).
 - **A run nobody joins.** The visit is active with one participant and
   settles through the ordinary single-participant path. There is no lobby
   to expire, so `VISIT_OPEN_TIMEOUT` stops applying to co-op entirely.

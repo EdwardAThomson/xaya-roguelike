@@ -77,6 +77,18 @@ std::string DuelCommitPreimage (int64_t visitId, int round, int participant,
                                  const Action& action,
                                  const std::string& saltHex);
 
+/**
+ * The run salt of a visit (ENGINE_BATCH item 19): "<visitId>:<blockHash>",
+ * where the hash is that of the block in which the visit went active
+ * (`visits.started_hash`).  Passed to the factories below, it is appended
+ * to the game stream's seed, so every visit to a segment gets fresh
+ * monsters and floor loot over the segment's unchanged map.  Neither part
+ * can be chosen: the id is the GSP's counter and the hash is the chain's.
+ * The empty salt is the pre-item-19 stream, kept for the fixtures and for
+ * standalone play.
+ */
+std::string RunSalt (int64_t visitId, const std::string& blockHash);
+
 /** SHA-256 hex of DuelCommitPreimage: what a `commit` entry carries.  */
 std::string DuelCommitHash (int64_t visitId, int round, int participant,
                              const Action& action,
@@ -205,6 +217,14 @@ public:
     EntryInventory inventory;
     /** Entry gate direction ("" = spawn at the room centre).  */
     std::string entryDir;
+    /**
+     * Merged-log position at which this participant walks in (co-op join
+     * in progress, SPEC_multiplayer_coop.md section 12).  0 = present from
+     * the start, which is every participant of every run before Phase 5.
+     * A positive value leaves them pending, off the board, until the log
+     * reaches exactly that length.  Duels never set it.
+     */
+    int joinAt = 0;
   };
 
 private:
@@ -235,6 +255,18 @@ private:
     /** Marked absent by an abandonment settle (spec section 11): inactive
         from that point on, banked as a forfeit.  */
     bool absent = false;
+    /** Joined a run in progress and not yet walked in (spec section 12):
+        inactive, off the board, until the log reaches `joinAt`.  */
+    bool pending = false;
+    int joinAt = 0;
+    /** Kept for the late placement of a pending participant.  */
+    std::string entryDir;
+    /** The spot this participant walked in at (the gate mouth or the
+        first room's centre), before any ring scan or duel spacing moved
+        them off it.  A co-op run clears its spawn around these, so a
+        party coming in through one gate clears one patch, not one per
+        head (ENGINE_BATCH item 18).  */
+    int anchorX = 0, anchorY = 0;
     std::string exitGate;  /* direction of exit gate, or "" */
     /** Damage dealt to other participants (duels only).  Deliberately NOT
         part of `damageDealt`: the co-op pools split by damage dealt to
@@ -317,7 +349,18 @@ private:
   std::vector<Action> hiddenMoves;
   std::vector<char> hiddenPending;
 
-  /** Decides the mode of the round that is about to start.  */
+  /** Where each participant stood when the current duel round opened
+      (ENGINE_BATCH item 17).  A bump is judged against these, not against
+      wherever the canonical order has moved people to so far.  */
+  std::vector<int> roundOpenX;
+  std::vector<int> roundOpenY;
+
+  /** The active participant other than `self` who stood on (x, y) when
+      the round opened, or -1.  Duels only.  */
+  int OpponentAtRoundOpen (int x, int y, int self) const;
+
+  /** Decides the mode of the round that is about to start, and records
+      where everyone stands as it opens.  */
   void BeginRound ();
 
   /** Walks a hidden round's held-back movement in lockstep, cuts it at
@@ -377,7 +420,7 @@ private:
   bool IsActive (int i) const
   {
     const auto& p = players[i];
-    return !p.dead && !p.exited && !p.absent;
+    return !p.dead && !p.exited && !p.absent && !p.pending;
   }
 
   /** First active participant index, or -1 if none.  */
@@ -427,8 +470,18 @@ private:
   void PlayerDied (int i);
 
   /** Places participant i on entry (spec §2a: gate spawn or deterministic
-      ring scan around the room centre; draws no RNG).  */
-  void PlacePlayer (int i, const std::string& entryDir);
+      ring scan around the room centre; draws no RNG).  `late` is a join in
+      progress: every active participant and every living monster is then
+      in the way, not only the participants placed before i.  */
+  void PlacePlayer (int i, const std::string& entryDir, bool late = false);
+
+  /** Walks in every pending participant whose join index the log has just
+      reached (spec section 12).  Logs nothing and moves no turn.  */
+  void ActivateDue ();
+
+  /** Spawns the share of monsters a seat filled mid-run brings
+      (ENGINE_BATCH item 18).  Called by ActivateDue after a placement.  */
+  void SpawnReinforcements ();
 
   /**
    * Duel spawn spacing (pvp spec section 2d): puts participant i on the
@@ -443,7 +496,8 @@ private:
   static DungeonGame Build (const std::string& seed, int depth,
                             const std::vector<PlayerSetup>& setups,
                             const std::vector<Gate>& constraints, Mode mode,
-                            bool fog = false);
+                            bool fog = false,
+                            const std::string& runSalt = "");
 
 public:
 
@@ -461,14 +515,16 @@ public:
                               const PotionList& startingPotions = {},
                               const std::vector<Gate>& constraints = {},
                               const std::string& entryDir = "",
-                              const EntryInventory& entryInventory = {});
+                              const EntryInventory& entryInventory = {},
+                              const std::string& runSalt = "");
 
   /**
    * Creates a new session with N participants in canonical order.
    */
   static DungeonGame CreateMulti (const std::string& seed, int depth,
                                    const std::vector<PlayerSetup>& setups,
-                                   const std::vector<Gate>& constraints = {});
+                                   const std::vector<Gate>& constraints = {},
+                                   const std::string& runSalt = "");
 
   /**
    * Replays a solo action sequence on a fresh game (original API).
@@ -479,7 +535,8 @@ public:
                               const std::vector<Action>& actions,
                               const std::vector<Gate>& constraints = {},
                               const std::string& entryDir = "",
-                              const EntryInventory& entryInventory = {});
+                              const EntryInventory& entryInventory = {},
+                              const std::string& runSalt = "");
 
   /**
    * Replays a merged multiplayer log on a fresh game.  Stops at the first
@@ -488,7 +545,8 @@ public:
   static DungeonGame ReplayMulti (const std::string& seed, int depth,
                                    const std::vector<PlayerSetup>& setups,
                                    const std::vector<LoggedAction>& actions,
-                                   const std::vector<Gate>& constraints = {});
+                                   const std::vector<Gate>& constraints = {},
+                                   const std::string& runSalt = "");
 
   /**
    * Creates a hostile duel between the participants (SPEC_multiplayer_pvp.md).
@@ -502,7 +560,8 @@ public:
                                   const std::vector<PlayerSetup>& setups,
                                   int64_t visitId,
                                   const std::vector<Gate>& constraints = {},
-                                  bool fog = false);
+                                  bool fog = false,
+                                  const std::string& runSalt = "");
 
   /**
    * Replays a duel's merged log (commit, reveal and action entries) on a
@@ -514,7 +573,8 @@ public:
                                   int64_t visitId,
                                   const std::vector<LoggedAction>& actions,
                                   const std::vector<Gate>& constraints = {},
-                                  bool fog = false);
+                                  bool fog = false,
+                                  const std::string& runSalt = "");
 
   /**
    * Processes one action by participant `actor`.  Returns false (turn not
@@ -537,6 +597,7 @@ public:
    */
   void MarkAbsent (int i);
   bool IsPlayerAbsent (int i) const { return players[i].absent; }
+  bool IsPlayerPending (int i) const { return players[i].pending; }
 
   /* Duel accessors (SPEC_multiplayer_pvp.md).  */
   bool IsDuel () const { return mode == Mode::Duel; }

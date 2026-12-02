@@ -66,10 +66,11 @@ PlayToGate (const std::string& seed, const int depth,
             const PlayerStats& stats, const int hp, const int maxHp,
             const DungeonGame::PotionList& potions,
             const std::vector<Gate>& constraints, const std::string& entryDir,
-            const std::string& exitDir, const bool collectGold)
+            const std::string& exitDir, const bool collectGold,
+            const std::string& runSalt)
 {
   auto game = DungeonGame::Create (seed, depth, stats, hp, maxHp, potions,
-                                   constraints, entryDir);
+                                   constraints, entryDir, {}, runSalt);
 
   const auto& gates = game.GetDungeon ().GetGates ();
   if (gates.empty ())

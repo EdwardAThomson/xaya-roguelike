@@ -2,6 +2,7 @@
 
 #include "rules.hpp"
 #include "combat.hpp"
+#include "dungeongame.hpp"
 #include "items.hpp"
 
 #include <glog/logging.h>
@@ -197,7 +198,8 @@ StateJsonExtractor::GetPlayerInfo (const std::string& name) const
 
   /* Check if player is currently in an active visit.  */
   sqlite3_prepare_v2 (db,
-    "SELECT v.`id`, v.`segment_x`, v.`segment_y`, v.`entry_direction`"
+    "SELECT v.`id`, v.`segment_x`, v.`segment_y`, v.`entry_direction`,"
+    " v.`started_hash`"
     " FROM `visit_participants` vp"
     " JOIN `visits` v ON vp.`visit_id` = v.`id`"
     " WHERE vp.`name` = ?1"
@@ -215,6 +217,11 @@ StateJsonExtractor::GetPlayerInfo (const std::string& name) const
       const char* entryDir = reinterpret_cast<const char*> (
           sqlite3_column_text (stmt, 3));
       av["entry_direction"] = entryDir ? entryDir : "";
+      /* What the client's engine must salt its run with (item 19).  */
+      if (sqlite3_column_type (stmt, 4) != SQLITE_NULL)
+        av["run_salt"] = RunSalt (
+            sqlite3_column_int64 (stmt, 0),
+            reinterpret_cast<const char*> (sqlite3_column_text (stmt, 4)));
       res["active_visit"] = av;
     }
   else
@@ -454,7 +461,7 @@ StateJsonExtractor::GetVisitInfo (const int64_t visitId) const
     "SELECT v.`segment_x`, v.`segment_y`, v.`initiator`, v.`status`,"
     " v.`created_height`, v.`started_height`, v.`settled_height`,"
     " s.`depth`, s.`seed`, v.`mode`, v.`stake`, v.`pot`, v.`min_stake`,"
-    " v.`fog`"
+    " v.`fog`, v.`started_hash`"
     " FROM `visits` v"
     " JOIN `segments` s"
     "   ON v.`segment_x` = s.`world_x` AND v.`segment_y` = s.`world_y`"
@@ -481,6 +488,12 @@ StateJsonExtractor::GetVisitInfo (const int64_t visitId) const
   if (sqlite3_column_type (stmt, 5) != SQLITE_NULL)
     res["started_height"] = static_cast<Json::Int64> (
         sqlite3_column_int64 (stmt, 5));
+  /* The run salt every client must build this visit's run with
+     (ENGINE_BATCH item 19); present once the visit is active.  */
+  if (sqlite3_column_type (stmt, 14) != SQLITE_NULL)
+    res["run_salt"] = RunSalt (
+        visitId,
+        reinterpret_cast<const char*> (sqlite3_column_text (stmt, 14)));
   if (sqlite3_column_type (stmt, 6) != SQLITE_NULL)
     res["settled_height"] = static_cast<Json::Int64> (
         sqlite3_column_int64 (stmt, 6));
@@ -502,10 +515,11 @@ StateJsonExtractor::GetVisitInfo (const int64_t visitId) const
   /* Participants.  */
   Json::Value participants (Json::arrayValue);
   Json::Value entryDirs (Json::objectValue);
+  Json::Value joinedAt (Json::objectValue);
   sqlite3_prepare_v2 (db,
-    "SELECT `name`, COALESCE(`entry_direction`, '')"
+    "SELECT `name`, COALESCE(`entry_direction`, ''), `joined_at_action`"
     " FROM `visit_participants`"
-    " WHERE `visit_id` = ?1 ORDER BY `joined_height`",
+    " WHERE `visit_id` = ?1 ORDER BY `joined_height`, `name`",
     -1, &stmt, nullptr);
   sqlite3_bind_int64 (stmt, 1, visitId);
 
@@ -519,10 +533,17 @@ StateJsonExtractor::GetVisitInfo (const int64_t visitId) const
          segments, so each has their own).  */
       entryDirs[pName]
           = reinterpret_cast<const char*> (sqlite3_column_text (stmt, 1));
+      /* Where in the merged log each walked in (coop spec section 12): 0
+         from the start, -1 joined a run in progress and still pending the
+         host's next checkpoint.  Canonical order is this, then name, over
+         everyone not pending.  */
+      joinedAt[pName] = static_cast<Json::Int64> (
+          sqlite3_column_int64 (stmt, 2));
     }
   sqlite3_finalize (stmt);
   res["participants"] = participants;
   res["entry_directions"] = entryDirs;
+  res["joined_at"] = joinedAt;
 
   /* Settlement confirms on file (spec section 7): name -> log hash.  The
      settling client polls this to learn when every other participant's

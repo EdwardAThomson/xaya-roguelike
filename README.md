@@ -170,13 +170,17 @@ boolean `fog`, accepted as `true` only with `"mode": "duel"`, opens a fog
 duel (`docs/SPEC_psi_fog_duels.md`), stored on the visit and shown as
 `fog` by `listvisits` and `getvisitinfo`; the GSP replays it under the
 fog rules, with a clean arena and hidden rounds, while the client side
-that plays one is not built yet), `j` (join
-one you are adjacent to, same shape; the visit activates when full, and
-joining a duel escrows your own `stake` and `stake_items`, whose total must
+that plays one is not built yet; a co-op `v` is active at once, with the
+host playing alone until someone walks in), `j` (join
+one you are adjacent to, same shape; a duel activates when full, while a
+co-op `j` against an active run walks in at the host's next checkpoint,
+`docs/SPEC_multiplayer_coop.md` section 12, shown per name under
+`joined_at` in `getvisitinfo`; joining a duel escrows your own `stake` and `stake_items`, whose total must
 be affordable and at least the host's `min_stake`, the gold defaulting to
 the host's gold stake; the join is refused unless both sides have bag room
 for what the other put up; the pot is the sum of both gold stakes and the
-winner also takes every staked row), `lv` (leave an open visit; the host leaving
+winner also takes every staked row), `lv` (leave an open visit, or a co-op
+run you have joined but not yet walked into; the host leaving an open visit
 cancels it for everyone and refunds a duel's escrow), `sc` (settle-confirm: consent
 to the first `n` actions of the merged log by their canonical hash, sent as
 periodic checkpoints and once for the whole log at the end) and `s` (settle:
@@ -188,7 +192,11 @@ partner's stale checkpoint; a duel's claims also carry
 `docs/SPEC_multiplayer_coop.md` and `docs/SPEC_multiplayer_pvp.md`). In all
 three settlement moves (`xc`, `gw`, `s`) the `actions` proof may be the
 JSON array or the compact string encoding of `docs/STRATEGY_action_proofs.md`. The solo game uses
-`ec`/`xc`/`gw` instead. While any visit is open or active (a solo channel or
+`ec`/`xc`/`gw` instead. Every active visit carries a `run_salt`
+(`getvisitinfo`, and `active_visit` in `getplayerinfo`): its id and the hash
+of the block it went active in. The client's engine must seed the run's
+monsters and loot with it, so every visit to a segment is freshly
+populated over the segment's unchanging map. While any visit is open or active (a solo channel or
 a co-op visit), `as`, `ui`, `eq`, `uq` and `di` are refused: the settlement
 replay runs with the on-chain stats and inventory as they are at settle
 time, so changing them mid-visit would desync the verified run. An item
@@ -212,7 +220,7 @@ with the reason in a GSP log line the player never sees.
 `getcurrentstate` therefore carries a `version` object (`rules.hpp`):
 
 ```json
-"version": { "rules": 3, "banking": 4 }
+"version": { "rules": 4, "banking": 5 }
 ```
 
 - **`rules`** covers everything the REPLAY depends on: draws, actions, seed

@@ -479,6 +479,22 @@ MoveProcessor::VisitFog (const int64_t visitId)
   return fog;
 }
 
+std::string
+MoveProcessor::VisitRunSalt (const int64_t visitId)
+{
+  sqlite3_stmt* stmt;
+  sqlite3_prepare_v2 (db,
+    "SELECT `started_hash` FROM `visits` WHERE `id` = ?1",
+    -1, &stmt, nullptr);
+  sqlite3_bind_int64 (stmt, 1, visitId);
+  std::string hash;
+  if (sqlite3_step (stmt) == SQLITE_ROW
+        && sqlite3_column_type (stmt, 0) != SQLITE_NULL)
+    hash = reinterpret_cast<const char*> (sqlite3_column_text (stmt, 0));
+  sqlite3_finalize (stmt);
+  return RunSalt (visitId, hash);
+}
+
 int64_t
 MoveProcessor::VisitStake (const int64_t visitId)
 {
@@ -1334,6 +1350,28 @@ MoveProcessor::ProcessVisit (const std::string& name,
   sqlite3_step (stmt);
   sqlite3_finalize (stmt);
 
+  /* Hosting no longer waits (SPEC_multiplayer_coop.md section 12): a co-op
+     run is active from the host's first step and plays as an ordinary run
+     until, and unless, a neighbour walks in.  Only a duel keeps the lobby,
+     because its escrow and reseed need both parties from round zero.  */
+  if (!duel)
+    {
+      sqlite3_prepare_v2 (db,
+        "UPDATE `visits`"
+        " SET `status` = 'active', `started_height` = ?2,"
+        "     `started_hash` = ?3"
+        " WHERE `id` = ?1",
+        -1, &stmt, nullptr);
+      sqlite3_bind_text (stmt, 3, currentHash.c_str (), -1,
+                         SQLITE_TRANSIENT);
+      sqlite3_bind_int64 (stmt, 1, visId);
+      sqlite3_bind_int64 (stmt, 2, currentHeight);
+      sqlite3_step (stmt);
+      sqlite3_finalize (stmt);
+
+      LinkSegments (Neighbour (seg, entryDir), dir, seg, entryDir);
+    }
+
   LOG (INFO) << "Player " << name << " opened " << mode << " visit "
              << visId << " on segment " << seg << ", entering from the "
              << entryDir << " gate"
@@ -1441,22 +1479,50 @@ MoveProcessor::ProcessJoin (const std::string& name, const int64_t visitId,
       sqlite3_finalize (stmt);
     }
 
+  /* Joining a co-op run in progress (spec section 12): the joiner is
+     pending, -1, until the host's next settle-confirm pins the merged-log
+     position at which they walk in.  The chain cannot know how far into
+     the run the host is at this block; the confirm is the only shared
+     clock.  */
+  bool inProgress = false;
+  {
+    sqlite3_prepare_v2 (db,
+      "SELECT `status` FROM `visits` WHERE `id` = ?1", -1, &stmt, nullptr);
+    sqlite3_bind_int64 (stmt, 1, visitId);
+    if (sqlite3_step (stmt) == SQLITE_ROW)
+      inProgress = std::string (reinterpret_cast<const char*> (
+          sqlite3_column_text (stmt, 0))) == "active";
+    sqlite3_finalize (stmt);
+  }
+
   const std::string entryDir = OppositeDirection (dir);
   sqlite3_prepare_v2 (db,
     "INSERT INTO `visit_participants`"
-    " (`visit_id`, `name`, `joined_height`, `entry_direction`, `stake`)"
-    " VALUES (?1, ?2, ?3, ?4, ?5)",
+    " (`visit_id`, `name`, `joined_height`, `entry_direction`, `stake`,"
+    "  `joined_at_action`)"
+    " VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     -1, &stmt, nullptr);
   sqlite3_bind_int64 (stmt, 1, visitId);
   sqlite3_bind_text (stmt, 2, name.c_str (), -1, SQLITE_TRANSIENT);
   sqlite3_bind_int64 (stmt, 3, currentHeight);
   sqlite3_bind_text (stmt, 4, entryDir.c_str (), -1, SQLITE_TRANSIENT);
   sqlite3_bind_int64 (stmt, 5, ownStake);
+  sqlite3_bind_int64 (stmt, 6, inProgress ? -1 : 0);
   sqlite3_step (stmt);
   sqlite3_finalize (stmt);
 
   LOG (INFO) << "Player " << name << " joined visit " << visitId
-             << ", entering from the " << entryDir << " gate";
+             << ", entering from the " << entryDir << " gate"
+             << (inProgress ? " (run in progress; pending the host's next"
+                              " checkpoint)" : "");
+
+  if (inProgress)
+    {
+      /* The map link the activation path would have recorded.  */
+      const SegmentKey seg = VisitSegment (visitId);
+      LinkSegments (Neighbour (seg, entryDir), dir, seg, entryDir);
+      return;
+    }
 
   /* If the visit is now full, everyone walks in together.  */
   const int64_t count = CountParticipants (visitId);
@@ -1466,9 +1532,12 @@ MoveProcessor::ProcessJoin (const std::string& name, const int64_t visitId,
     {
       sqlite3_prepare_v2 (db,
         "UPDATE `visits`"
-        " SET `status` = 'active', `started_height` = ?2"
+        " SET `status` = 'active', `started_height` = ?2,"
+        "     `started_hash` = ?3"
         " WHERE `id` = ?1",
         -1, &stmt, nullptr);
+      sqlite3_bind_text (stmt, 3, currentHash.c_str (), -1,
+                         SQLITE_TRANSIENT);
       sqlite3_bind_int64 (stmt, 1, visitId);
       sqlite3_bind_int64 (stmt, 2, currentHeight);
       sqlite3_step (stmt);
@@ -1610,6 +1679,88 @@ MoveProcessor::ProcessSettleConfirm (const std::string& name,
 
   LOG (INFO) << name << " confirmed settlement of visit " << visitId
              << " up to action " << len << " with log hash " << hash;
+
+  ResolvePendingJoins (name, visitId, hash, len);
+}
+
+void
+MoveProcessor::ResolvePendingJoins (const std::string& name,
+                                     const int64_t visitId,
+                                     const std::string& hash,
+                                     const int64_t len)
+{
+  /* The join index is pinned to the host's first confirm at or after the
+     join's block (SPEC_multiplayer_coop.md section 12).  Not the last
+     checkpoint, which would throw away up to a checkpoint's worth of the
+     host's play, and not an index the settling client declares, which
+     would hand the host a choice over when their partner appears.  A
+     confirm processed after the join in the same block counts: moves
+     within a block have a fixed order on every node.  */
+  sqlite3_stmt* stmt;
+  sqlite3_prepare_v2 (db,
+    "SELECT `initiator`, `mode` FROM `visits` WHERE `id` = ?1",
+    -1, &stmt, nullptr);
+  sqlite3_bind_int64 (stmt, 1, visitId);
+  std::string initiator, mode;
+  if (sqlite3_step (stmt) == SQLITE_ROW)
+    {
+      initiator = reinterpret_cast<const char*> (
+          sqlite3_column_text (stmt, 0));
+      mode = reinterpret_cast<const char*> (sqlite3_column_text (stmt, 1));
+    }
+  sqlite3_finalize (stmt);
+  if (name != initiator || mode != "coop")
+    return;
+
+  std::vector<std::string> joiners;
+  sqlite3_prepare_v2 (db,
+    "SELECT `name` FROM `visit_participants`"
+    " WHERE `visit_id` = ?1 AND `joined_at_action` = -1 ORDER BY `name`",
+    -1, &stmt, nullptr);
+  sqlite3_bind_int64 (stmt, 1, visitId);
+  while (sqlite3_step (stmt) == SQLITE_ROW)
+    joiners.push_back (reinterpret_cast<const char*> (
+        sqlite3_column_text (stmt, 0)));
+  sqlite3_finalize (stmt);
+
+  for (const auto& j : joiners)
+    {
+      sqlite3_prepare_v2 (db,
+        "UPDATE `visit_participants` SET `joined_at_action` = ?3"
+        " WHERE `visit_id` = ?1 AND `name` = ?2",
+        -1, &stmt, nullptr);
+      sqlite3_bind_int64 (stmt, 1, visitId);
+      sqlite3_bind_text (stmt, 2, j.c_str (), -1, SQLITE_TRANSIENT);
+      sqlite3_bind_int64 (stmt, 3, len);
+      sqlite3_step (stmt);
+      sqlite3_finalize (stmt);
+
+      /* The joiner's opening confirm, for the same reason activation
+         records one (RecordActivationConfirms): a joiner who never runs a
+         client must still be abandonable, or one `j` would stall the run
+         for good.  It is marked implicit, because it is NOT the joiner's
+         consent: an ordinary settle refuses it, so the host cannot pin the
+         join and settle at exactly that length before the joiner has
+         moved, banking them a forfeit.  The prefix holds only the actions
+         of those already present, whose indices the join does not change
+         (late joiners sort last), so the host's hash is the joiner's
+         too.  */
+      sqlite3_prepare_v2 (db,
+        "INSERT OR REPLACE INTO `settle_confirms`"
+        " (`visit_id`, `name`, `hash`, `len`, `height`, `implicit`)"
+        " VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+        -1, &stmt, nullptr);
+      sqlite3_bind_int64 (stmt, 1, visitId);
+      sqlite3_bind_text (stmt, 2, j.c_str (), -1, SQLITE_TRANSIENT);
+      sqlite3_bind_text (stmt, 3, hash.c_str (), -1, SQLITE_TRANSIENT);
+      sqlite3_bind_int64 (stmt, 4, len);
+      sqlite3_bind_int64 (stmt, 5, currentHeight);
+      sqlite3_step (stmt);
+      sqlite3_finalize (stmt);
+
+      LOG (INFO) << j << " walks into visit " << visitId << " at action "
+                 << len;
+    }
 }
 
 void
@@ -1619,15 +1770,23 @@ MoveProcessor::ProcessSettle (const std::string& name,
                                const Json::Value& actionsJson,
                                const int64_t soloFrom)
 {
-  /* Canonical participant order: names sorted ascending (byte order),
-     matching the engine's canonical index (spec §1).  */
+  /* Canonical participant order (spec §1, amended by section 12): by the
+     merged-log position each walked in at, then by name (byte order).
+     Everyone present from the start has position 0, so for every run
+     without a late joiner this is plain name order, as it always was; a
+     late joiner sorts after everyone already in the log and so never
+     renumbers an action that has been checkpointed.  A join still pending
+     (-1) has no place in the log at all and is left out: it is released
+     below, without a result.  */
   std::vector<std::string> participants;
   std::vector<std::string> entryDirs;
+  std::vector<int> joinAts;
   sqlite3_stmt* stmt;
   sqlite3_prepare_v2 (db,
-    "SELECT `name`, COALESCE(`entry_direction`, '')"
+    "SELECT `name`, COALESCE(`entry_direction`, ''), `joined_at_action`"
     " FROM `visit_participants`"
-    " WHERE `visit_id` = ?1 ORDER BY `name`",
+    " WHERE `visit_id` = ?1 AND `joined_at_action` >= 0"
+    " ORDER BY `joined_at_action`, `name`",
     -1, &stmt, nullptr);
   sqlite3_bind_int64 (stmt, 1, visitId);
   while (sqlite3_step (stmt) == SQLITE_ROW)
@@ -1636,6 +1795,7 @@ MoveProcessor::ProcessSettle (const std::string& name,
           sqlite3_column_text (stmt, 0)));
       entryDirs.push_back (reinterpret_cast<const char*> (
           sqlite3_column_text (stmt, 1)));
+      joinAts.push_back (static_cast<int> (sqlite3_column_int64 (stmt, 2)));
     }
   sqlite3_finalize (stmt);
   const int n = static_cast<int> (participants.size ());
@@ -1665,6 +1825,12 @@ MoveProcessor::ProcessSettle (const std::string& name,
   for (int i = 0; i < n; i++)
     if (participants[i] == name)
       submitterIdx = i;
+  if (submitterIdx < 0)
+    {
+      LOG (WARNING) << "Settle REJECTED: " << name << " has not walked into"
+                    << " visit " << visitId << " yet";
+      return;
+    }
   const bool solo = soloFrom >= 0;
   if (solo)
     {
@@ -1699,97 +1865,6 @@ MoveProcessor::ProcessSettle (const std::string& name,
                     << " a solo continuation after the checkpoint";
       return;
     }
-
-  /* Mutual consent (spec §7): every OTHER participant must have a
-     confirm on file whose hash matches this exact log (or, for an
-     abandonment settle, exactly the checkpoint prefix, and that checkpoint
-     must be at least ABANDON_WINDOW_BLOCKS old: a live partner keeps
-     checkpointing).  The chain's own move authentication makes those
-     confirms unforgeable, so neither side can fabricate or reorder the
-     other's actions.  */
-  const std::string logHash = SettleLogHash (visitId, prefix);
-  for (const auto& p : participants)
-    {
-      if (p == name)
-        continue;
-      sqlite3_prepare_v2 (db,
-        "SELECT `hash`, `len`, `height` FROM `settle_confirms`"
-        " WHERE `visit_id` = ?1 AND `name` = ?2",
-        -1, &stmt, nullptr);
-      sqlite3_bind_int64 (stmt, 1, visitId);
-      sqlite3_bind_text (stmt, 2, p.c_str (), -1, SQLITE_TRANSIENT);
-      std::string confirmed;
-      int64_t confirmedLen = -1;
-      int64_t confirmedHeight = 0;
-      if (sqlite3_step (stmt) == SQLITE_ROW)
-        {
-          confirmed = reinterpret_cast<const char*> (
-              sqlite3_column_text (stmt, 0));
-          confirmedLen = sqlite3_column_int64 (stmt, 1);
-          confirmedHeight = sqlite3_column_int64 (stmt, 2);
-        }
-      sqlite3_finalize (stmt);
-
-      if (confirmed.empty ())
-        {
-          LOG (WARNING) << "Settle REJECTED: no settlement confirm from "
-                        << p << " for visit " << visitId;
-          return;
-        }
-      if (confirmedLen != static_cast<int64_t> (prefix.size ()))
-        {
-          LOG (WARNING) << "Settle REJECTED: confirm from " << p
-                        << " covers " << confirmedLen << " actions but the "
-                        << (solo ? "checkpoint prefix" : "submitted log")
-                        << " has " << prefix.size () << " for visit "
-                        << visitId;
-          return;
-        }
-      if (confirmed != logHash)
-        {
-          LOG (WARNING) << "Settle REJECTED: confirm hash from " << p
-                        << " does not match the submitted log for visit "
-                        << visitId << " (" << confirmed << " vs "
-                        << logHash << ")";
-          return;
-        }
-      if (solo && confirmedHeight + ABANDON_WINDOW_BLOCKS > currentHeight)
-        {
-          LOG (WARNING) << "Settle REJECTED: " << p << "'s checkpoint for "
-                        << "visit " << visitId << " is only "
-                        << (currentHeight - confirmedHeight)
-                        << " blocks old; abandonment needs "
-                        << ABANDON_WINDOW_BLOCKS;
-          return;
-        }
-    }
-
-  /* The results array must cover exactly the participant set.  */
-  std::map<std::string, const Json::Value*> claimByName;
-  for (const auto& r : results)
-    {
-      const std::string p = r["p"].asString ();
-      if (!claimByName.emplace (p, &r).second)
-        {
-          LOG (WARNING) << "Settle REJECTED: duplicate result entry for "
-                        << p << " in visit " << visitId;
-          return;
-        }
-    }
-  if (static_cast<int> (claimByName.size ()) != n)
-    {
-      LOG (WARNING) << "Settle REJECTED: results cover "
-                    << claimByName.size () << " players but visit "
-                    << visitId << " has " << n << " participants";
-      return;
-    }
-  for (const auto& p : participants)
-    if (claimByName.find (p) == claimByName.end ())
-      {
-        LOG (WARNING) << "Settle REJECTED: no result entry for participant "
-                      << p << " in visit " << visitId;
-        return;
-      }
 
   /* Segment context, shared by all participants (same lookup as the solo
      settlement).  Each participant walked in through their own gate (they
@@ -1847,6 +1922,7 @@ MoveProcessor::ProcessSettle (const std::string& name,
       const std::string& p = participants[pi];
       DungeonGame::PlayerSetup setup;
       setup.entryDir = entryDirs[pi];
+      setup.joinAt = joinAts[pi];
       setup.stats = ComputePlayerStats (db, p);
 
       sqlite3_prepare_v2 (db,
@@ -1889,9 +1965,10 @@ MoveProcessor::ProcessSettle (const std::string& name,
      participant absent (spec section 11), then the solo suffix.  */
   auto game = isDuel
       ? DungeonGame::ReplayDuel (seed, segDepth, setups, visitId, prefix,
-                                  constraints, VisitFog (visitId))
+                                  constraints, VisitFog (visitId),
+                                  VisitRunSalt (visitId))
       : DungeonGame::ReplayMulti (seed, segDepth, setups, prefix,
-                                   constraints);
+                                   constraints, VisitRunSalt (visitId));
   if (solo && game.GetMergedLog ().size () == prefix.size ())
     {
       for (int i = 0; i < n; i++)
@@ -1912,6 +1989,130 @@ MoveProcessor::ProcessSettle (const std::string& name,
                     << merged.size ();
       return;
     }
+
+  /* Who actually walked in (spec section 12).  A joiner whose index the
+     log never reached -- the run ended first, or they were abandoned
+     before it -- was never on the board: they are released below with no
+     result and no penalty, and neither consent nor a claim is asked of
+     them.  The submitter must have walked in.  */
+  std::vector<bool> entered (n, true);
+  for (int i = 0; i < n; i++)
+    entered[i] = !game.IsPlayerPending (i);
+  if (!entered[submitterIdx])
+    {
+      LOG (WARNING) << "Settle REJECTED: " << name << " never walked into"
+                    << " visit " << visitId;
+      return;
+    }
+
+  /* Mutual consent (spec §7): every OTHER participant must have a
+     confirm on file whose hash matches this exact log (or, for an
+     abandonment settle, exactly the checkpoint prefix, and that checkpoint
+     must be at least ABANDON_WINDOW_BLOCKS old: a live partner keeps
+     checkpointing).  The chain's own move authentication makes those
+     confirms unforgeable, so neither side can fabricate or reorder the
+     other's actions.  */
+  const std::string logHash = SettleLogHash (visitId, prefix);
+  for (int pi = 0; pi < n; pi++)
+    {
+      const std::string& p = participants[pi];
+      if (p == name || !entered[pi])
+        continue;
+      sqlite3_prepare_v2 (db,
+        "SELECT `hash`, `len`, `height`, `implicit` FROM `settle_confirms`"
+        " WHERE `visit_id` = ?1 AND `name` = ?2",
+        -1, &stmt, nullptr);
+      sqlite3_bind_int64 (stmt, 1, visitId);
+      sqlite3_bind_text (stmt, 2, p.c_str (), -1, SQLITE_TRANSIENT);
+      std::string confirmed;
+      int64_t confirmedLen = -1;
+      int64_t confirmedHeight = 0;
+      bool implicit = false;
+      if (sqlite3_step (stmt) == SQLITE_ROW)
+        {
+          confirmed = reinterpret_cast<const char*> (
+              sqlite3_column_text (stmt, 0));
+          confirmedLen = sqlite3_column_int64 (stmt, 1);
+          confirmedHeight = sqlite3_column_int64 (stmt, 2);
+          implicit = sqlite3_column_int64 (stmt, 3) != 0;
+        }
+      sqlite3_finalize (stmt);
+
+      /* A late joiner's implicit confirm (spec section 12) only lets the
+         others abandon them; it never stands in for their consent.  */
+      if (implicit && !solo)
+        {
+          LOG (WARNING) << "Settle REJECTED: " << p << " has not confirmed"
+                        << " any of visit " << visitId << " since walking"
+                        << " in";
+          return;
+        }
+
+      if (confirmed.empty ())
+        {
+          LOG (WARNING) << "Settle REJECTED: no settlement confirm from "
+                        << p << " for visit " << visitId;
+          return;
+        }
+      if (confirmedLen != static_cast<int64_t> (prefix.size ()))
+        {
+          LOG (WARNING) << "Settle REJECTED: confirm from " << p
+                        << " covers " << confirmedLen << " actions but the "
+                        << (solo ? "checkpoint prefix" : "submitted log")
+                        << " has " << prefix.size () << " for visit "
+                        << visitId;
+          return;
+        }
+      if (confirmed != logHash)
+        {
+          LOG (WARNING) << "Settle REJECTED: confirm hash from " << p
+                        << " does not match the submitted log for visit "
+                        << visitId << " (" << confirmed << " vs "
+                        << logHash << ")";
+          return;
+        }
+      if (solo && confirmedHeight + ABANDON_WINDOW_BLOCKS > currentHeight)
+        {
+          LOG (WARNING) << "Settle REJECTED: " << p << "'s checkpoint for "
+                        << "visit " << visitId << " is only "
+                        << (currentHeight - confirmedHeight)
+                        << " blocks old; abandonment needs "
+                        << ABANDON_WINDOW_BLOCKS;
+          return;
+        }
+    }
+
+  /* The results array must cover exactly those who walked in.  */
+  std::map<std::string, const Json::Value*> claimByName;
+  for (const auto& r : results)
+    {
+      const std::string p = r["p"].asString ();
+      if (!claimByName.emplace (p, &r).second)
+        {
+          LOG (WARNING) << "Settle REJECTED: duplicate result entry for "
+                        << p << " in visit " << visitId;
+          return;
+        }
+    }
+  int enteredCount = 0;
+  for (int i = 0; i < n; i++)
+    enteredCount += entered[i] ? 1 : 0;
+  if (static_cast<int> (claimByName.size ()) != enteredCount)
+    {
+      LOG (WARNING) << "Settle REJECTED: results cover "
+                    << claimByName.size () << " players but "
+                    << enteredCount << " walked into visit " << visitId;
+      return;
+    }
+  for (int i = 0; i < n; i++)
+    if (entered[i]
+          && claimByName.find (participants[i]) == claimByName.end ())
+      {
+        LOG (WARNING) << "Settle REJECTED: no result entry for participant "
+                      << participants[i] << " in visit " << visitId;
+        return;
+      }
+
 
   /* Kill rewards are pro-rata by damage (spec §5a): the XP pool and the
      kill-gold pool split by each participant's damage share.  A player's
@@ -1981,6 +2182,8 @@ MoveProcessor::ProcessSettle (const std::string& name,
      any state (all-or-nothing).  */
   for (int i = 0; i < n; i++)
     {
+      if (!entered[i])
+        continue;
       const auto& claim = *claimByName[participants[i]];
       const bool claimedSurvived = claim.get ("survived", false).asBool ();
       const int64_t claimedXp = claim.get ("xp", 0).asInt64 ();
@@ -2048,6 +2251,8 @@ MoveProcessor::ProcessSettle (const std::string& name,
   bool anySurvived = false;
   for (int i = 0; i < n; i++)
     {
+      if (!entered[i])
+        continue;
       SettledOutcome outcome;
       outcome.survived
           = isDuel ? (i == winner) : game.HasPlayerExited (i);
@@ -2115,6 +2320,36 @@ MoveProcessor::ProcessSettle (const std::string& name,
       sqlite3_step (stmt);
       sqlite3_finalize (stmt);
     }
+
+  /* Release everyone who never walked in (spec section 12): a join still
+     pending, and one the log never reached.  Their row goes, exactly as an
+     open-visit leave removes it, so the visit's history lists only those
+     who played; they are left standing where they were.  */
+  for (int i = 0; i < n; i++)
+    if (!entered[i])
+      {
+        sqlite3_prepare_v2 (db,
+          "DELETE FROM `visit_participants`"
+          " WHERE `visit_id` = ?1 AND `name` = ?2",
+          -1, &stmt, nullptr);
+        sqlite3_bind_int64 (stmt, 1, visitId);
+        sqlite3_bind_text (stmt, 2, participants[i].c_str (), -1,
+                           SQLITE_TRANSIENT);
+        sqlite3_step (stmt);
+        sqlite3_finalize (stmt);
+        LOG (INFO) << participants[i] << " never walked into visit "
+                   << visitId << " and is released";
+      }
+  sqlite3_prepare_v2 (db,
+    "DELETE FROM `visit_participants`"
+    " WHERE `visit_id` = ?1 AND `joined_at_action` = -1",
+    -1, &stmt, nullptr);
+  sqlite3_bind_int64 (stmt, 1, visitId);
+  sqlite3_step (stmt);
+  if (sqlite3_changes (db) > 0)
+    LOG (INFO) << "Released " << sqlite3_changes (db) << " pending joiner(s)"
+               << " of visit " << visitId;
+  sqlite3_finalize (stmt);
 
   /* Per-visit wrap-up: clear the consent rows and complete the visit.
      Co-op visits only open on confirmed segments (spec §8), so there is
@@ -2469,9 +2704,11 @@ MoveProcessor::ProcessEnterChannel (const std::string& name,
   sqlite3_prepare_v2 (db,
     "INSERT INTO `visits`"
     " (`id`, `segment_x`, `segment_y`, `initiator`, `status`,"
-    "  `created_height`, `started_height`, `entry_direction`)"
-    " VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?5, ?6)",
+    "  `created_height`, `started_height`, `entry_direction`,"
+    "  `started_hash`)"
+    " VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?5, ?6, ?7)",
     -1, &stmt, nullptr);
+  sqlite3_bind_text (stmt, 7, currentHash.c_str (), -1, SQLITE_TRANSIENT);
   sqlite3_bind_int64 (stmt, 1, visId);
   sqlite3_bind_int64 (stmt, 2, seg.x);
   sqlite3_bind_int64 (stmt, 3, seg.y);
@@ -2615,7 +2852,8 @@ MoveProcessor::ApplySettlementBody (const std::string& name,
   auto game = DungeonGame::Replay (seed, segDepth, replayStats,
                                     replayHp, replayMaxHp,
                                     potionList, replayActions,
-                                    constraints, entryDir, entryInventory);
+                                    constraints, entryDir, entryInventory,
+                                    VisitRunSalt (visitId));
 
   /* Verify claimed results match the replay.  If they don't match,
      reject the move entirely — the player must submit an honest proof.

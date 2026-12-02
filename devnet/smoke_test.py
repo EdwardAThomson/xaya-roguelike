@@ -73,6 +73,8 @@ def solveRun (gsp, name, seg_x, seg_y):
       "equip_attack": eff["equip_attack"], "equip_defense": eff["equip_defense"],
     },
     "potions": potions, "entry_direction": "", "constraints": constraints,
+    # Every visit reseeds its monsters and loot (ENGINE_BATCH item 19).
+    "run_salt": (p.get ("active_visit") or {}).get ("run_salt", ""),
   }
   out = subprocess.run ([PLAY_BINARY, "--solve", json.dumps (spec)],
                         capture_output=True, text=True)
@@ -122,7 +124,8 @@ def stakedDuel (e, gsp, log):
   # A new character has no gold, so each duellist plays one run on the
   # arena collecting coins before staking any.
   for name in ("alice", "bob"):
-    earned = duel.FarmGold (gsp, PLAY_BINARY, move, mine, name, arena, "west")
+    earned = duel.FarmGold (gsp, PLAY_BINARY, move, mine, name, arena, "west",
+        settle=lambda n, d: duel.SendMove (e, n, d))
     log.info ("  %s earned %d gold, holds %d" % (name, earned, gold (name)))
 
   # The item stake: each takes off their starting leather armour (equipped

@@ -83,6 +83,12 @@ CanonicalActionBody (const Action& a)
 }
 
 std::string
+RunSalt (const int64_t visitId, const std::string& blockHash)
+{
+  return std::to_string (visitId) + ":" + blockHash;
+}
+
+std::string
 DuelCommitPreimage (const int64_t visitId, const int round,
                      const int participant, const Action& action,
                      const std::string& saltHex)
@@ -252,6 +258,26 @@ DungeonGame::BeginRound ()
                   && !Sees (players[0].x, players[0].y,
                             players[1].x, players[1].y);
   std::fill (hiddenPending.begin (), hiddenPending.end (), 0);
+
+  roundOpenX.assign (players.size (), 0);
+  roundOpenY.assign (players.size (), 0);
+  for (size_t i = 0; i < players.size (); i++)
+    {
+      roundOpenX[i] = players[i].x;
+      roundOpenY[i] = players[i].y;
+    }
+}
+
+int
+DungeonGame::OpponentAtRoundOpen (const int x, const int y,
+                                  const int self) const
+{
+  for (size_t j = 0; j < players.size (); j++)
+    if (static_cast<int> (j) != self && IsActive (j)
+          && j < roundOpenX.size ()
+          && roundOpenX[j] == x && roundOpenY[j] == y)
+      return j;
+  return -1;
 }
 
 void
@@ -517,12 +543,29 @@ DungeonGame::ReseedForRound ()
 }
 
 void
-DungeonGame::PlacePlayer (const int i, const std::string& entryDir)
+DungeonGame::PlacePlayer (const int i, const std::string& entryDir,
+                          const bool late)
 {
   auto& p = players[i];
 
+  /* At the start of a run the participants are placed in canonical order
+     before any monster exists, so only those placed earlier are in the
+     way.  A join in progress (spec section 12) walks into a live board:
+     anyone active and any living monster occupies their tile, and the
+     ring scan below separates the joiner from them the same way.  */
   auto taken = [&] (const int x, const int y)
     {
+      if (late)
+        {
+          for (size_t j = 0; j < players.size (); j++)
+            if (static_cast<int> (j) != i && IsActive (j)
+                  && players[j].x == x && players[j].y == y)
+              return true;
+          for (const auto& m : monsters)
+            if (m.alive && m.x == x && m.y == y)
+              return true;
+          return false;
+        }
       for (int j = 0; j < i; j++)
         if (players[j].x == x && players[j].y == y)
           return true;
@@ -563,6 +606,9 @@ DungeonGame::PlacePlayer (const int i, const std::string& entryDir)
           cy = Dungeon::HEIGHT / 2;
         }
     }
+
+  p.anchorX = cx;
+  p.anchorY = cy;
 
   /* A duel spaces its participants out along the way in (pvp spec
      section 2d): participant i stands DUEL_SPAWN_SPACING * i walking steps
@@ -747,7 +793,8 @@ DungeonGame::Create (const std::string& seed, const int depth,
                       const PotionList& startingPotions,
                       const std::vector<Gate>& constraints,
                       const std::string& entryDir,
-                      const EntryInventory& entryInventory)
+                      const EntryInventory& entryInventory,
+                      const std::string& runSalt)
 {
   PlayerSetup setup;
   setup.stats = stats;
@@ -756,22 +803,24 @@ DungeonGame::Create (const std::string& seed, const int depth,
   setup.potions = startingPotions;
   setup.inventory = entryInventory;
   setup.entryDir = entryDir;
-  return CreateMulti (seed, depth, {setup}, constraints);
+  return CreateMulti (seed, depth, {setup}, constraints, runSalt);
 }
 
 DungeonGame
 DungeonGame::CreateMulti (const std::string& seed, const int depth,
                            const std::vector<PlayerSetup>& setups,
-                           const std::vector<Gate>& constraints)
+                           const std::vector<Gate>& constraints,
+                           const std::string& runSalt)
 {
-  return Build (seed, depth, setups, constraints, Mode::Coop);
+  return Build (seed, depth, setups, constraints, Mode::Coop, false,
+                runSalt);
 }
 
 DungeonGame
 DungeonGame::Build (const std::string& seed, const int depth,
                      const std::vector<PlayerSetup>& setups,
                      const std::vector<Gate>& constraints, const Mode mode,
-                     const bool fog)
+                     const bool fog, const std::string& runSalt)
 {
   DungeonGame game;
   game.depth = depth;
@@ -810,9 +859,14 @@ DungeonGame::Build (const std::string& seed, const int depth,
   game.hiddenMoves.assign (setups.size (), Action ());
   game.hiddenPending.assign (setups.size (), 0);
 
-  /* Seed the RNG from the dungeon seed (FNV-1a - cross-language).  */
-  game.rng = std::mt19937 (
-      HashSeed (seed + ":game:" + std::to_string (depth)));
+  /* Seed the RNG from the dungeon seed (FNV-1a - cross-language).  A
+     visit's run salt (ENGINE_BATCH item 19, see RunSalt) makes the
+     monsters and floor loot fresh on every visit; the map is generated
+     from its own stream below and stays the segment's.  */
+  std::string gameSeed = seed + ":game:" + std::to_string (depth);
+  if (!runSalt.empty ())
+    gameSeed += ":" + runSalt;
+  game.rng = std::mt19937 (HashSeed (gameSeed));
 
   /* Generate the dungeon.  When the segment was discovered with a gate
      aligned to its neighbour, regenerate with that same constraint so the
@@ -821,9 +875,25 @@ DungeonGame::Build (const std::string& seed, const int depth,
       ? Dungeon::Generate (seed, depth)
       : Dungeon::Generate (seed, depth, constraints);
 
-  /* Place the participants in canonical order (draws no RNG).  */
+  /* Place the participants in canonical order (draws no RNG).  One who
+     joins the run in progress (co-op only, spec section 12) is pending:
+     off the board, and placed only when the log reaches their join
+     index.  Their coordinates are parked off the map so no placement or
+     clearance below can see them.  */
   for (size_t i = 0; i < setups.size (); i++)
-    game.PlacePlayer (i, setups[i].entryDir);
+    {
+      auto& p = game.players[i];
+      p.entryDir = setups[i].entryDir;
+      if (mode == Mode::Coop && setups[i].joinAt > 0)
+        {
+          p.pending = true;
+          p.joinAt = setups[i].joinAt;
+          p.x = -1;
+          p.y = -1;
+          continue;
+        }
+      game.PlacePlayer (i, setups[i].entryDir);
+    }
 
   /* A fog duel is fought in a clean arena: no monsters and no ground
      items (fog spec section 2).  Either would make one client's world
@@ -832,17 +902,42 @@ DungeonGame::Build (const std::string& seed, const int depth,
      round's actions.  */
   if (!fog)
     {
-      /* Spawn monsters (away from players).  */
-      game.monsters = SpawnMonsters (game.dungeon, depth, game.rng);
+      /* Spawn monsters (away from players).  A co-op run spawns for the
+         participants who walk in at the start, +50% per extra one
+         (ENGINE_BATCH item 18); each later arrival brings their own share
+         (ActivateDue).  A duel's arena is the segment's solo population,
+         as it always was.  */
+      int present = 0;
+      for (const auto& p : game.players)
+        if (!p.pending)
+          ++present;
+      const int count = mode == Mode::Coop
+          ? ScaledMonsterCount (depth, present)
+          : BaseMonsterCount (depth);
+      game.monsters = SpawnMonsters (game.dungeon, depth, game.rng, count,
+                                     {}, nullptr);
 
-      /* Remove any monster that spawned on or near any participant.  */
+      /* Remove any monster that spawned on or near where a participant
+         walked in.  In co-op that is the entry spot, not each
+         participant's own tile: a party coming through one gate clears
+         one patch, so the clear no longer eats more of a bigger party's
+         population (item 18).  For a solo run the two are the same tile.
+         A duellist is spaced away from their entry spot on purpose, and
+         keeps the clear around where they actually stand.  */
+      const bool byAnchor = mode == Mode::Coop;
       game.monsters.erase (
         std::remove_if (game.monsters.begin (), game.monsters.end (),
-          [&game] (const Monster& m)
+          [&game, byAnchor] (const Monster& m)
             {
               for (const auto& p : game.players)
-                if (ManhattanDist (m.x, m.y, p.x, p.y) < 5)
-                  return true;
+                {
+                  if (p.pending)
+                    continue;
+                  const int px = byAnchor ? p.anchorX : p.x;
+                  const int py = byAnchor ? p.anchorY : p.y;
+                  if (ManhattanDist (m.x, m.y, px, py) < 5)
+                    return true;
+                }
               return false;
             }),
         game.monsters.end ());
@@ -867,10 +962,11 @@ DungeonGame::Replay (const std::string& seed, const int depth,
                       const std::vector<Action>& actions,
                       const std::vector<Gate>& constraints,
                       const std::string& entryDir,
-                      const EntryInventory& entryInventory)
+                      const EntryInventory& entryInventory,
+                      const std::string& runSalt)
 {
   auto game = Create (seed, depth, stats, hp, maxHp, startingPotions,
-                      constraints, entryDir, entryInventory);
+                      constraints, entryDir, entryInventory, runSalt);
 
   for (const auto& action : actions)
     {
@@ -885,9 +981,10 @@ DungeonGame
 DungeonGame::ReplayMulti (const std::string& seed, const int depth,
                            const std::vector<PlayerSetup>& setups,
                            const std::vector<LoggedAction>& actions,
-                           const std::vector<Gate>& constraints)
+                           const std::vector<Gate>& constraints,
+                           const std::string& runSalt)
 {
-  auto game = CreateMulti (seed, depth, setups, constraints);
+  auto game = CreateMulti (seed, depth, setups, constraints, runSalt);
 
   for (const auto& la : actions)
     {
@@ -903,13 +1000,14 @@ DungeonGame::CreateDuel (const std::string& seed, const int depth,
                           const std::vector<PlayerSetup>& setups,
                           const int64_t visitId,
                           const std::vector<Gate>& constraints,
-                          const bool fog)
+                          const bool fog, const std::string& runSalt)
 {
   /* The arena is an ordinary segment: same dungeon, same monsters, same
      ground items (spec section 8).  Only the spawn spacing (section 2d)
      and the round protocol differ, and round 0 opens on its commit step.
      A fog duel clears the arena and spawns out of sight (Build).  */
-  auto game = Build (seed, depth, setups, constraints, Mode::Duel, fog);
+  auto game = Build (seed, depth, setups, constraints, Mode::Duel, fog,
+                     runSalt);
   game.duelVisitId = visitId;
   game.phase = Phase::Commit;
   game.roundIndex = 0;
@@ -923,9 +1021,10 @@ DungeonGame::ReplayDuel (const std::string& seed, const int depth,
                           const int64_t visitId,
                           const std::vector<LoggedAction>& actions,
                           const std::vector<Gate>& constraints,
-                          const bool fog)
+                          const bool fog, const std::string& runSalt)
 {
-  auto game = CreateDuel (seed, depth, setups, visitId, constraints, fog);
+  auto game = CreateDuel (seed, depth, setups, visitId, constraints, fog,
+                          runSalt);
 
   for (const auto& la : actions)
     {
@@ -967,6 +1066,7 @@ DungeonGame::ProcessAction (const int actor, const Action& action)
       mergedLog.push_back ({actor, action});
       turnCount++;
       AdvanceTurn (actor);
+      ActivateDue ();
       return true;
     }
 
@@ -1183,13 +1283,16 @@ DungeonGame::ApplyActionEffects (const int actor, const Action& action)
               }
             validAction = true;
           }
-        else if (mode == Mode::Duel && PlayerAt (nx, ny) != -1
-                 && PlayerAt (nx, ny) != actor)
+        else if (mode == Mode::Duel
+                 && OpponentAtRoundOpen (nx, ny, actor) != -1)
           {
             /* Moving into a hostile participant is an attack (pvp spec
-               section 4).  In co-op the same tile is simply blocked,
-               which is what every existing replay verified against.  */
-            const int victim = PlayerAt (nx, ny);
+               section 4), judged against where they stood when the round
+               opened (ENGINE_BATCH item 17).  Both duellists chose
+               against that board, so a bump at a tile the opponent is
+               stepping off this same round still lands: otherwise whether
+               it hit or walked in would turn on whose name sorts first.  */
+            const int victim = OpponentAtRoundOpen (nx, ny, actor);
             auto& d = players[victim];
             const auto result
                 = PlayerAttackPlayer (p.stats, d.stats, rng);
@@ -1204,8 +1307,29 @@ DungeonGame::ApplyActionEffects (const int actor, const Action& action)
               }
             validAction = true;
           }
+        else if (mode == Mode::Coop && PlayerAt (nx, ny) != -1
+                 && PlayerAt (nx, ny) != actor)
+          {
+            /* Bumping an ally swaps places (ENGINE_BATCH item 16), so a
+               one-wide corridor no longer stops a party.  No tile ever
+               holds two players.  PlayerAt sees only the active, so the
+               dead, the absent, the exited and anyone still waiting to
+               walk in can never be swapped with.  The ally's new tile is
+               the one the mover is leaving, which is floor by
+               construction.  */
+            auto& ally = players[PlayerAt (nx, ny)];
+            ally.x = p.x;
+            ally.y = p.y;
+            p.x = nx;
+            p.y = ny;
+            validAction = true;
+          }
         else if (IsWalkable (nx, ny, actor))
           {
+            /* In a duel a tile the opponent only stepped onto during this
+               round is not a bump (it was empty when both chose): it is
+               simply occupied, IsWalkable refuses it, and the move is
+               played as a wait.  */
             p.x = nx;
             p.y = ny;
             validAction = true;
@@ -1382,7 +1506,12 @@ DungeonGame::ApplyActionEffects (const int actor, const Action& action)
           {
             const int nx = p.x + action.dx;
             const int ny = p.y + action.dy;
-            if (!IsWalkable (nx, ny, actor))
+            /* In a duel the opponent's round-open tile is theirs for the
+               whole round, exactly as for a bump: walking through it must
+               not depend on whether they moved off it first.  */
+            if (!IsWalkable (nx, ny, actor)
+                  || (mode == Mode::Duel
+                        && OpponentAtRoundOpen (nx, ny, actor) != -1))
               {
                 if (step == 0)
                   return false;
@@ -1426,9 +1555,87 @@ DungeonGame::AdvanceTurn (const int actor)
 }
 
 void
+DungeonGame::ActivateDue ()
+{
+  /* A run that is already over admits nobody: with no one left active
+     there is no turn for the joiner to take, and they were never on the
+     board, so settlement treats them as never having entered.  */
+  if (gameOver)
+    return;
+
+  const int pos = static_cast<int> (mergedLog.size ());
+  for (size_t i = 0; i < players.size (); i++)
+    {
+      auto& p = players[i];
+      if (!p.pending || p.absent || p.joinAt != pos)
+        continue;
+
+      /* The turn pointer is left alone: the joiner takes their first turn
+         the next time the cycle passes their index, because FirstActive
+         and NextActiveAfter skip only the inactive.  Late joiners sort
+         after everyone already present, so that is before the monsters of
+         the round that is open, or of the next one if it just closed.  */
+      p.pending = false;
+      PlacePlayer (i, p.entryDir, true);
+      SpawnReinforcements ();
+    }
+}
+
+void
+DungeonGame::SpawnReinforcements ()
+{
+  /* A seat filled mid-run brings its share of the population with it
+     (ENGINE_BATCH item 18): the difference between the scaled counts for
+     everyone who has walked in so far and for one fewer, so a party that
+     filled up one by one ends with exactly the count it would have
+     spawned with together.  They are drawn from the game stream like the
+     opening spawn, never on a living monster and never within Manhattan
+     5 of anyone active, so nobody, the newcomer included, finds one at
+     their elbow.  Co-op only: a join in progress is co-op only.  */
+  if (fog || mode != Mode::Coop)
+    return;
+
+  int entered = 0;
+  for (const auto& p : players)
+    if (!p.pending)
+      ++entered;
+  const int extra = ScaledMonsterCount (depth, entered)
+                      - ScaledMonsterCount (depth, entered - 1);
+
+  std::vector<std::pair<int, int>> occupied;
+  for (const auto& m : monsters)
+    if (m.alive)
+      occupied.push_back ({m.x, m.y});
+  auto nearSomeone = [this] (const int x, const int y)
+    {
+      for (size_t j = 0; j < players.size (); j++)
+        if (IsActive (j) && ManhattanDist (x, y, players[j].x,
+                                           players[j].y) < 5)
+          return true;
+      return false;
+    };
+
+  for (auto& m : SpawnMonsters (dungeon, depth, rng, extra, occupied,
+                                nearSomeone))
+    monsters.push_back (std::move (m));
+}
+
+void
 DungeonGame::MarkAbsent (const int i)
 {
-  if (i < 0 || i >= static_cast<int> (players.size ()) || !IsActive (i))
+  if (i < 0 || i >= static_cast<int> (players.size ()))
+    return;
+
+  /* A participant still waiting to walk in (spec section 12) is simply
+     cancelled: they never reach the board, so there is no turn to pass
+     on and no one to take off it.  */
+  if (players[i].pending)
+    {
+      players[i].absent = true;
+      return;
+    }
+
+  if (!IsActive (i))
     return;
   players[i].absent = true;
 

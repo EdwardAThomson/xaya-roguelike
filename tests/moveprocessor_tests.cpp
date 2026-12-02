@@ -51,7 +51,8 @@ protected:
     Json::Value moves (Json::arrayValue);
     moves.append (obj);
 
-    MoveProcessor proc (GetHandle (), height, nextVisitId);
+    MoveProcessor proc (GetHandle (), height, nextVisitId,
+                        "blk" + std::to_string (height));
     proc.ProcessAll (moves);
   }
 
@@ -253,8 +254,19 @@ TEST_F (MoveProcessorTests, VisitExistingSegment)
   EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `visits`"), 1);
   EXPECT_EQ (QueryString (
     "SELECT `initiator` FROM `visits` WHERE `id` = 1"), "alice");
+
+  /* Hosting no longer waits (coop spec section 12): the run is live from
+     the host's first step, with the host present from action 0.  */
   EXPECT_EQ (QueryString (
-    "SELECT `status` FROM `visits` WHERE `id` = 1"), "open");
+    "SELECT `status` FROM `visits` WHERE `id` = 1"), "active");
+  /* The block it went active in is half of its run salt (item 19).  */
+  EXPECT_EQ (QueryString (
+    "SELECT `started_hash` FROM `visits` WHERE `id` = 1"), "blk400");
+  EXPECT_EQ (QueryInt (
+    "SELECT `started_height` FROM `visits` WHERE `id` = 1"), 400);
+  EXPECT_EQ (QueryInt (
+    "SELECT `joined_at_action` FROM `visit_participants`"
+    " WHERE `visit_id` = 1 AND `name` = 'alice'"), 0);
 }
 
 TEST_F (MoveProcessorTests, CannotVisitNonexistentSegment)
@@ -428,12 +440,16 @@ TEST_F (MoveProcessorTests, JoinValid)
   EXPECT_EQ (QueryInt (
     "SELECT COUNT(*) FROM `visit_participants` WHERE `visit_id` = 1"), 2);
 
-  /* Visit should still be open (2/4 players).  */
+  /* The run was already going; Bob is pending until Alice's next
+     checkpoint says where in her log he walks in.  */
   EXPECT_EQ (QueryString (
-    "SELECT `status` FROM `visits` WHERE `id` = 1"), "open");
+    "SELECT `status` FROM `visits` WHERE `id` = 1"), "active");
+  EXPECT_EQ (QueryInt (
+    "SELECT `joined_at_action` FROM `visit_participants`"
+    " WHERE `visit_id` = 1 AND `name` = 'bob'"), -1);
 }
 
-TEST_F (MoveProcessorTests, JoinFillsVisit)
+TEST_F (MoveProcessorTests, JoinsInProgressFillSeatsWithoutRestarting)
 {
   RegisterPlayer ("alice");
   RegisterPlayer ("bob");
@@ -452,11 +468,20 @@ TEST_F (MoveProcessorTests, JoinFillsVisit)
   EXPECT_EQ (QueryInt (
     "SELECT COUNT(*) FROM `visit_participants` WHERE `visit_id` = 1"), 4);
 
-  /* Visit should now be active.  */
+  /* Filling the last seat changes nothing: the run started with Alice.  */
   EXPECT_EQ (QueryString (
     "SELECT `status` FROM `visits` WHERE `id` = 1"), "active");
   EXPECT_EQ (QueryInt (
-    "SELECT `started_height` FROM `visits` WHERE `id` = 1"), 303);
+    "SELECT `started_height` FROM `visits` WHERE `id` = 1"), 300);
+  EXPECT_EQ (QueryInt (
+    "SELECT COUNT(*) FROM `visit_participants`"
+    " WHERE `visit_id` = 1 AND `joined_at_action` = -1"), 3);
+
+  /* A fifth player finds it full.  */
+  RegisterPlayer ("erin");
+  ProcessMove ("erin", R"({"j": {"id": 1, "dir": "east"}})", 304);
+  EXPECT_EQ (QueryInt (
+    "SELECT COUNT(*) FROM `visit_participants` WHERE `visit_id` = 1"), 4);
 }
 
 TEST_F (MoveProcessorTests, JoinNonexistentVisit)
@@ -500,8 +525,8 @@ TEST_F (MoveProcessorTests, LeaveValid)
   RegisterPlayer ("alice");
   RegisterPlayer ("bob");
   ProcessMove ("alice", R"({"d": {"depth": 1, "dir": "east"}})", 200);
-  /* Leaving is only possible while the visit is still open, so use a
-     party larger than the 2-player default.  */
+  /* Bob joins Alice's run in progress and walks away again before her
+     next checkpoint places him.  */
   Execute ("UPDATE `segments` SET `confirmed` = 1, `max_players` = 4"
            " WHERE `world_x` = 1 AND `world_y` = 0");
   ProcessMove ("alice", R"({"v": {"dir": "east"}})", 300);
@@ -515,13 +540,16 @@ TEST_F (MoveProcessorTests, LeaveValid)
 
 TEST_F (MoveProcessorTests, LeaveByInitiatorCancelsOpenVisit)
 {
+  /* Only a duel still has a lobby (coop spec section 12), so it is the
+     only visit a host can cancel.  */
   RegisterPlayer ("alice");
   RegisterPlayer ("bob");
   ProcessMove ("alice", R"({"d": {"depth": 1, "dir": "east"}})", 200);
-  Execute ("UPDATE `segments` SET `confirmed` = 1, `max_players` = 4"
+  Execute ("UPDATE `segments` SET `confirmed` = 1"
            " WHERE `world_x` = 1 AND `world_y` = 0");
-  ProcessMove ("alice", R"({"v": {"dir": "east"}})", 300);
-  ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);
+  ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel"}})", 300);
+  EXPECT_EQ (QueryString (
+    "SELECT `status` FROM `visits` WHERE `id` = 1"), "open");
 
   /* The host leaving cancels the visit and releases everyone.  */
   ProcessMove ("alice", R"({"lv": {"id": 1}})", 302);
@@ -531,10 +559,10 @@ TEST_F (MoveProcessorTests, LeaveByInitiatorCancelsOpenVisit)
   EXPECT_EQ (QueryString (
     "SELECT `status` FROM `visits` WHERE `id` = 1"), "cancelled");
 
-  /* Both are free again: bob can host on the same segment right away.  */
+  /* The segment is free again: bob can host on it right away.  */
   ProcessMove ("bob", R"({"v": {"dir": "east"}})", 303);
   EXPECT_EQ (QueryString (
-    "SELECT `status` FROM `visits` WHERE `id` = 2"), "open");
+    "SELECT `status` FROM `visits` WHERE `id` = 2"), "active");
   EXPECT_EQ (QueryInt (
     "SELECT COUNT(*) FROM `visit_participants` WHERE `visit_id` = 2"), 1);
 }
@@ -696,7 +724,14 @@ protected:
     Execute ("UPDATE `segments` SET `confirmed` = 1, `max_players` = 2"
              " WHERE `world_x` = 1 AND `world_y` = 0");
     ProcessMove ("alice", R"({"v": {"dir": "east"}})", 300);
-    ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);  /* auto-activates */
+    ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);
+
+    /* The run is live from Alice's `v`; Bob's join waits for her next
+       checkpoint (coop spec section 12).  Her client checkpoints the moment
+       it sees the join, before she has acted, so he walks in at action 0:
+       present from the start, which is what every test below assumes.  */
+    ProcessMove ("alice", R"({"sc": {"id": 1, "h": ")"
+                 + SettleLogHash (1, {}) + R"(", "n": 0}})", 302);
   }
 
   /**
@@ -768,7 +803,10 @@ protected:
 
         setups.push_back (s);
       }
-    return DungeonGame::CreateMulti (seed, depth, setups, constraints);
+    /* The visit's run salt, read back exactly as the GSP does.  */
+    return DungeonGame::CreateMulti (seed, depth, setups, constraints,
+                                     RunSalt (1, QueryString (
+        "SELECT IFNULL(`started_hash`, '') FROM `visits` WHERE `id` = 1")));
   }
 
   /** `rounds` full rounds of waits by both participants.  */
@@ -1190,7 +1228,8 @@ TEST_F (CoopSettleTests, CannotSettleOpenVisit)
                400, "seed456");
   Execute ("UPDATE `segments` SET `confirmed` = 1, `max_players` = 2"
            " WHERE `world_x` = 0 AND `world_y` = 1");
-  ProcessMove ("eve", R"({"v": {"dir": "north"}})", 450);
+  /* Only a duel still waits in a lobby (coop spec section 12).  */
+  ProcessMove ("eve", R"({"v": {"dir": "north", "mode": "duel"}})", 450);
 
   ProcessMove ("eve", R"({"s": {"id": 2, "results": [
     {"p": "eve", "survived": false, "xp": 0, "gold": 0, "kills": 0}],
@@ -1377,6 +1416,264 @@ TEST_F (CoopSettleTests, CoopVisitNeedsConfirmedSegment)
   EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `visits`"), 1);
 }
 
+/* ************************************************************************** */
+
+/**
+ * Join in progress (SPEC_multiplayer_coop.md section 12): a co-op run is
+ * live from the host's `v`, a neighbour may walk in at any point, and the
+ * host's next checkpoint pins the action at which they appear.
+ */
+class CoopJoinInProgressTests : public CoopSettleTests
+{
+
+protected:
+
+  void SetUp () override
+  {
+    RegisterPlayer ("alice");
+    RegisterPlayer ("bob");
+    ProcessMove ("alice", R"({"d": {"depth": 3, "dir": "east"}})",
+                 200, "seed123");
+    Execute ("UPDATE `segments` SET `confirmed` = 1, `max_players` = 2"
+             " WHERE `world_x` = 1 AND `world_y` = 0");
+    ProcessMove ("alice", R"({"v": {"dir": "east"}})", 300);
+  }
+
+  /** `n` waits by participant `actor`.  */
+  static std::vector<LoggedAction> Waits (const int actor, const int n)
+  {
+    std::vector<LoggedAction> log;
+    Action wait;
+    wait.type = Action::Type::Wait;
+    for (int k = 0; k < n; k++)
+      log.push_back ({actor, wait});
+    return log;
+  }
+
+  static std::vector<LoggedAction> Concat (std::vector<LoggedAction> a,
+                                           const std::vector<LoggedAction>& b)
+  {
+    a.insert (a.end (), b.begin (), b.end ());
+    return a;
+  }
+
+  int64_t JoinedAt (const std::string& name)
+  {
+    return QueryInt ("SELECT `joined_at_action` FROM `visit_participants`"
+                     " WHERE `visit_id` = 1 AND `name` = '" + name + "'");
+  }
+
+  std::string Status ()
+  {
+    return QueryString ("SELECT `status` FROM `visits` WHERE `id` = 1");
+  }
+
+  int64_t Results ()
+  {
+    return QueryInt (
+      "SELECT COUNT(*) FROM `visit_results` WHERE `visit_id` = 1");
+  }
+};
+
+TEST_F (CoopJoinInProgressTests, RunNobodyJoinsIsASoloRun)
+{
+  /* No lobby, no partner, no confirms: the host settles alone.  */
+  const auto log = Waits (0, 3);
+  Settle ("alice", R"([
+      {"p": "alice", "survived": false, "xp": 0, "gold": 0, "kills": 0}])",
+          MergedLogJson (log), 310);
+
+  EXPECT_EQ (Status (), "completed");
+  EXPECT_EQ (Results (), 1);
+}
+
+TEST_F (CoopJoinInProgressTests, JoinWalksInAtHostsNextCheckpoint)
+{
+  /* Alice has played 4 actions off-chain when Bob's join lands.  */
+  ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);
+  EXPECT_EQ (JoinedAt ("bob"), -1);
+
+  const auto prefix = Waits (0, 4);
+  Confirm ("alice", LogHash (1, prefix), 4, 302);
+  EXPECT_EQ (JoinedAt ("bob"), 4);
+
+  /* Bob gets an implicit opening confirm at the same point.  */
+  EXPECT_EQ (QueryInt ("SELECT `len` FROM `settle_confirms`"
+                       " WHERE `visit_id` = 1 AND `name` = 'bob'"), 4);
+  EXPECT_EQ (QueryInt ("SELECT `implicit` FROM `settle_confirms`"
+                       " WHERE `visit_id` = 1 AND `name` = 'bob'"), 1);
+
+  /* From there they play two-a-round; Bob consents to the whole log.  */
+  const auto log = Concat (prefix, WaitRounds (2));
+  Confirm ("bob", LogHash (1, log), log.size (), 303);
+  EXPECT_EQ (QueryInt ("SELECT `implicit` FROM `settle_confirms`"
+                       " WHERE `visit_id` = 1 AND `name` = 'bob'"), 0);
+  Settle ("alice", ZeroClaims (), MergedLogJson (log), 304);
+
+  EXPECT_EQ (Status (), "completed");
+  EXPECT_EQ (Results (), 2);
+}
+
+TEST_F (CoopJoinInProgressTests, ConfirmsBeforeTheJoinDoNotPinIt)
+{
+  Confirm ("alice", LogHash (1, Waits (0, 2)), 2, 301);
+  ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 302);
+  EXPECT_EQ (JoinedAt ("bob"), -1);
+
+  /* A later host confirm in the same block as the join still counts.  */
+  Confirm ("alice", LogHash (1, Waits (0, 5)), 5, 302);
+  EXPECT_EQ (JoinedAt ("bob"), 5);
+
+  /* Only the first confirm after the join pins it.  */
+  Confirm ("alice", LogHash (1, Waits (0, 7)), 7, 303);
+  EXPECT_EQ (JoinedAt ("bob"), 5);
+}
+
+TEST_F (CoopJoinInProgressTests, LateJoinerSortsAfterTheHost)
+{
+  /* "aaron" sorts before "alice" by name, but walked in later, so he is
+     participant 1 and Alice's checkpointed actions keep index 0.  */
+  RegisterPlayer ("aaron");
+  ProcessMove ("aaron", R"({"j": {"id": 1, "dir": "east"}})", 301);
+  const auto prefix = Waits (0, 3);
+  Confirm ("alice", LogHash (1, prefix), 3, 302);
+  EXPECT_EQ (JoinedAt ("aaron"), 3);
+
+  const auto log = Concat (prefix, WaitRounds (1));
+  Confirm ("aaron", LogHash (1, log), log.size (), 303);
+  Settle ("alice", R"([
+      {"p": "alice", "survived": false, "xp": 0, "gold": 0, "kills": 0},
+      {"p": "aaron", "survived": false, "xp": 0, "gold": 0, "kills": 0}])",
+          MergedLogJson (log), 304);
+
+  EXPECT_EQ (Status (), "completed");
+  EXPECT_EQ (Results (), 2);
+}
+
+TEST_F (CoopJoinInProgressTests, ImplicitConfirmIsNotConsent)
+{
+  /* The grief this rules out: pin the join and settle at exactly that
+     length before the joiner has moved, banking them a forfeit.  */
+  ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);
+  const auto prefix = Waits (0, 4);
+  Confirm ("alice", LogHash (1, prefix), 4, 302);
+
+  Settle ("alice", ZeroClaims (), MergedLogJson (prefix), 303);
+  EXPECT_EQ (Status (), "active");
+  EXPECT_EQ (Results (), 0);
+}
+
+TEST_F (CoopJoinInProgressTests, NoShowJoinerCanBeAbandoned)
+{
+  ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);
+  const auto prefix = Waits (0, 4);
+  Confirm ("alice", LogHash (1, prefix), 4, 302);
+
+  /* Alice carries on alone from Bob's walk-in once it has gone stale.  */
+  const auto log = Concat (prefix, Waits (0, 2));
+  const unsigned stale = 302 + MoveProcessor::ABANDON_WINDOW_BLOCKS;
+  Settle ("alice", ZeroClaims (), MergedLogJson (log), stale - 1, 4);
+  EXPECT_EQ (Status (), "active");
+
+  Settle ("alice", ZeroClaims (), MergedLogJson (log), stale, 4);
+  EXPECT_EQ (Status (), "completed");
+  EXPECT_EQ (Results (), 2);
+}
+
+TEST_F (CoopJoinInProgressTests, PendingJoinerIsReleasedBySettle)
+{
+  /* Alice walks out before any checkpoint places Bob: he never entered,
+     so he gets no result and no penalty, and is free again.  */
+  ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);
+  const int64_t bobHp = QueryInt (
+    "SELECT `hp` FROM `players` WHERE `name` = 'bob'");
+
+  Settle ("alice", R"([
+      {"p": "alice", "survived": false, "xp": 0, "gold": 0, "kills": 0}])",
+          MergedLogJson (Waits (0, 3)), 302);
+
+  EXPECT_EQ (Status (), "completed");
+  EXPECT_EQ (Results (), 1);
+  EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `visit_participants`"
+                       " WHERE `visit_id` = 1 AND `name` = 'bob'"), 0);
+  EXPECT_EQ (QueryInt ("SELECT `hp` FROM `players` WHERE `name` = 'bob'"),
+             bobHp);
+
+  /* A claim for him would have been refused: he is not in the run.  */
+  RegisterPlayer ("carol");
+  ProcessMove ("carol", R"({"v": {"dir": "east"}})", 303);
+  ProcessMove ("bob", R"({"j": {"id": 2, "dir": "east"}})", 304);
+  Settle ("carol", R"([
+      {"p": "carol", "survived": false, "xp": 0, "gold": 0, "kills": 0},
+      {"p": "bob", "survived": false, "xp": 0, "gold": 0, "kills": 0}])",
+          MergedLogJson (Waits (0, 1)), 305);
+  EXPECT_EQ (QueryString ("SELECT `status` FROM `visits` WHERE `id` = 2"),
+             "active");
+}
+
+TEST_F (CoopJoinInProgressTests, JoinTheLogNeverReachesIsReleased)
+{
+  /* The join is pinned at action 6 but the log Alice settles stops at 4,
+     so the replay never reaches the point where Bob walks in.  He was
+     never on the board: no consent is asked of him, and he is released
+     with no result, exactly like a join that was never pinned.  */
+  ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);
+  Confirm ("alice", LogHash (1, Waits (0, 6)), 6, 302);
+  const auto log = Waits (0, 4);
+  Settle ("alice", R"([
+      {"p": "alice", "survived": false, "xp": 0, "gold": 0, "kills": 0}])",
+          MergedLogJson (log), 303);
+
+  EXPECT_EQ (Status (), "completed");
+  EXPECT_EQ (Results (), 1);
+  EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `visit_participants`"
+                       " WHERE `visit_id` = 1 AND `name` = 'bob'"), 0);
+}
+
+TEST_F (CoopJoinInProgressTests, PendingJoinerCanLeaveButNotConfirm)
+{
+  ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 301);
+
+  Confirm ("bob", LogHash (1, {}), 0, 302);
+  EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `settle_confirms`"
+                       " WHERE `visit_id` = 1 AND `name` = 'bob'"), 0);
+
+  /* The host cannot walk away from a live run this way.  */
+  ProcessMove ("alice", R"({"lv": {"id": 1}})", 303);
+  EXPECT_EQ (Status (), "active");
+
+  ProcessMove ("bob", R"({"lv": {"id": 1}})", 303);
+  EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `visit_participants`"
+                       " WHERE `visit_id` = 1"), 1);
+
+  /* Once placed, leaving is no longer possible: he is in the log.  */
+  ProcessMove ("bob", R"({"j": {"id": 1, "dir": "east"}})", 304);
+  Confirm ("alice", LogHash (1, Waits (0, 2)), 2, 305);
+  ProcessMove ("bob", R"({"lv": {"id": 1}})", 306);
+  EXPECT_EQ (JoinedAt ("bob"), 2);
+}
+
+TEST_F (CoopJoinInProgressTests, DuelsCannotBeJoinedInProgress)
+{
+  RegisterPlayer ("carol");
+  RegisterPlayer ("dave");
+  ProcessMove ("carol", R"({"d": {"depth": 2, "dir": "north"}})",
+               310, "seed789");
+  Execute ("UPDATE `segments` SET `confirmed` = 1"
+           " WHERE `world_x` = 0 AND `world_y` = 1");
+  ProcessMove ("carol", R"({"v": {"dir": "north", "mode": "duel"}})", 311);
+  ProcessMove ("dave", R"({"j": {"id": 2, "dir": "north"}})", 312);
+  EXPECT_EQ (QueryString ("SELECT `status` FROM `visits` WHERE `id` = 2"),
+             "active");
+
+  /* Even with a seat free, an active duel admits nobody.  */
+  Execute ("UPDATE `segments` SET `max_players` = 4"
+           " WHERE `world_x` = 0 AND `world_y` = 1");
+  ProcessMove ("alice", R"({"j": {"id": 2, "dir": "north"}})", 313);
+  EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `visit_participants`"
+                       " WHERE `visit_id` = 2"), 2);
+}
+
 // ============================================================
 // Stat allocation tests
 // ============================================================
@@ -1502,7 +1799,8 @@ TEST_F (MoveProcessorTests, OpenVisitExpires)
   RegisterPlayer ("alice");
   ProcessMove ("alice", R"({"d": {"depth": 1, "dir": "east"}})", 100);
   Execute ("UPDATE `segments` SET `confirmed` = 1 WHERE `world_x` = 1 AND `world_y` = 0");
-  ProcessMove ("alice", R"({"v": {"dir": "east"}})", 150);
+  /* Only a duel can sit open; a co-op run has no lobby to expire.  */
+  ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel"}})", 150);
 
   EXPECT_EQ (QueryString (
     "SELECT `status` FROM `visits` WHERE `id` = 1"), "open");
@@ -1524,7 +1822,7 @@ TEST_F (MoveProcessorTests, OpenVisitNotExpiredYet)
   RegisterPlayer ("alice");
   ProcessMove ("alice", R"({"d": {"depth": 1, "dir": "east"}})", 100);
   Execute ("UPDATE `segments` SET `confirmed` = 1 WHERE `world_x` = 1 AND `world_y` = 0");
-  ProcessMove ("alice", R"({"v": {"dir": "east"}})", 150);
+  ProcessMove ("alice", R"({"v": {"dir": "east", "mode": "duel"}})", 150);
 
   /* One block before timeout — should still be open.  */
   Json::Value empty (Json::arrayValue);
@@ -2097,7 +2395,9 @@ TEST_F (MoveProcessorTests, SurvivalConfirmsSegment)
     potions.push_back ({pid, pqty});
 
   /* Generate a winning proof.  */
-  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk300"));
   ASSERT_TRUE (game.HasSurvived ())
     << "AI failed to reach a gate for seed=" << seed << " depth=" << depth;
 
@@ -2120,6 +2420,19 @@ TEST_F (MoveProcessorTests, SurvivalConfirmsSegment)
   const std::string moveStr = Json::writeString (wb, move);
 
   ProcessMove ("alice", R"({"ec": {"x": 1, "y": 0}})", 300);
+  EXPECT_EQ (QueryString (
+    "SELECT `started_hash` FROM `visits` WHERE `id` = 1"), "blk300");
+
+  /* The same honest run, played without the visit's salt, is the run the
+     segment would have had before item 19: it is not this visit's run.
+     (Its claims differ, so a proof of it would be refused; the real one
+     below is accepted.)  */
+  {
+    const auto unsalted = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+    EXPECT_NE (ActionLogToJson (unsalted.GetActionLog ()),
+               ActionLogToJson (game.GetActionLog ()));
+  }
+
   ProcessMove ("alice", moveStr, 400);
 
   /* Segment survived the run and is now confirmed (permanent).  */
@@ -2160,7 +2473,9 @@ TEST_F (MoveProcessorTests, SurvivalHealScalesWithSegmentClearance)
   for (const auto& [pid, pqty] : GetPlayerPotions (GetHandle (), "alice"))
     potions.push_back ({pid, pqty});
 
-  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk300"));
   ASSERT_TRUE (game.HasSurvived ());
 
   /* A beeline to the gate kills only what stands in the way, so this
@@ -2240,7 +2555,9 @@ TEST_F (MoveProcessorTests, WinningRunPersistsLootAndConsumesPotions)
   for (const auto& [pid, pqty] : GetPlayerPotions (GetHandle (), "alice"))
     potions.push_back ({pid, pqty});
 
-  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk300"));
   ASSERT_TRUE (game.HasSurvived ());
 
   Json::Value xc (Json::objectValue);
@@ -2348,7 +2665,9 @@ TEST_F (MoveProcessorTests, EquipMidRunChangesOutcomeAndPersistsLoadout)
   }
 
   /* Honest baseline run WITHOUT the equip.  */
-  const auto baseGame = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto baseGame = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk300"));
   ASSERT_TRUE (baseGame.HasSurvived ());
 
   /* Same run but equipping the battle_axe as the first action.  */
@@ -2364,7 +2683,8 @@ TEST_F (MoveProcessorTests, EquipMidRunChangesOutcomeAndPersistsLoadout)
     proof.push_back (a);
 
   const auto equipGame = DungeonGame::Replay (seed, depth, stats, hp, maxHp,
-                                               potions, proof, {}, "", entryInv);
+                                               potions, proof, {}, "", entryInv,
+                                               RunSalt (1, "blk300"));
 
   /* The equip (extra turn + higher attack) changed the deterministic
      outcome relative to the baseline.  */
@@ -2437,7 +2757,9 @@ TEST_F (MoveProcessorTests, EquipPhantomRowidRejectsSettlement)
     potions.push_back ({pid, pqty});
 
   /* Honest winning results, but the proof begins with a phantom equip.  */
-  const auto baseGame = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto baseGame = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk300"));
   ASSERT_TRUE (baseGame.HasSurvived ());
 
   Json::Value actions (Json::arrayValue);
@@ -3237,7 +3559,9 @@ TEST_F (MoveProcessorTests, GateWalkFromConfirmedSegmentBanksLoot)
   for (const auto& [pid, pqty] : GetPlayerPotions (GetHandle (), "alice"))
     potions.push_back ({pid, pqty});
 
-  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions);
+  const auto game = PlayToGate (seed, depth, stats, hp, maxHp, potions,
+                               {}, "", "", false,
+                               RunSalt (1, "blk400"));
   ASSERT_TRUE (game.HasSurvived ());
   const std::string exitDir = game.GetExitGate ();
   ASSERT_FALSE (exitDir.empty ());

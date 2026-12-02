@@ -1,7 +1,7 @@
 /**
  * Interactive dungeon play binary.  Communicates via JSON on stdin/stdout.
  *
- * Usage: roguelike-play seed depth hp maxhp [level str dex con int eqAtk eqDef potions]
+ * Usage: roguelike-play seed depth hp maxhp [level str dex con int eqAtk eqDef potions runSalt]
  *
  * Each turn:
  *   1. Prints game state as JSON to stdout (one line)
@@ -17,7 +17,7 @@
  *   {"action": "gate"}
  *
  * Solve mode (non-interactive winning-proof generator for tests/tooling):
- *   roguelike-play --solve seed depth hp maxhp [level str dex con int eqAtk eqDef potions]
+ *   roguelike-play --solve seed depth hp maxhp [level str dex con int eqAtk eqDef potions runSalt]
  *
  * Drives the deterministic dungeon AI (PlayToGate) to a gate and prints a
  * single JSON line with the claimed results and the full action proof:
@@ -25,6 +25,8 @@
  *    "actions":[{"type":"move","dx":1,"dy":0}, ...]}
  * Exit code 0 if a gate was reached (survived), 1 otherwise.  The action
  * log replays byte-for-byte through the GSP (DungeonGame::Replay).
+ * The JSON form takes `run_salt`: pass the visit's (from getvisitinfo),
+ * or the proof is of a run the GSP will not replay (ENGINE_BATCH item 19).
  *
  * Duel mode (fought-out duel generator for the devnet tests):
  *   roguelike-play --duel '<json spec>'
@@ -232,13 +234,15 @@ namespace
 {
 
 /**
- * Parses the positional game arguments (seed depth hp maxhp [stats...])
- * starting at argv[base].  Shared by interactive and solve modes.
+ * Parses the positional game arguments (seed depth hp maxhp [stats...
+ * potions runSalt]) starting at argv[base].  Shared by interactive and
+ * solve modes.
  */
 void
 ParseGameArgs (int argc, char** argv, int base, std::string& seed,
                int& depth, int& hp, int& maxHp, rog::PlayerStats& stats,
-               rog::DungeonGame::PotionList& potions)
+               rog::DungeonGame::PotionList& potions,
+               std::string* runSalt = nullptr)
 {
   seed  = argc > base + 0 ? argv[base + 0] : "default_seed";
   depth = argc > base + 1 ? std::atoi (argv[base + 1]) : 1;
@@ -256,6 +260,9 @@ ParseGameArgs (int argc, char** argv, int base, std::string& seed,
   const int numPotions = argc > base + 11 ? std::atoi (argv[base + 11]) : 3;
   if (numPotions > 0)
     potions.push_back ({"health_potion", numPotions});
+
+  if (runSalt != nullptr)
+    *runSalt = argc > base + 12 ? argv[base + 12] : "";
 }
 
 /** Reads the "stats" object both JSON spec forms share.  */
@@ -304,6 +311,9 @@ RunSolve (int argc, char** argv)
   std::string entryDir;
   std::string exitDir;
   bool collectGold = false;
+  /* The visit's run salt (`run_salt` in getvisitinfo / active_visit).
+     Without it the run is the unsalted one, which no live visit plays.  */
+  std::string runSalt;
 
   if (argc > 2 && argv[2][0] == '{')
     {
@@ -324,6 +334,7 @@ RunSolve (int argc, char** argv)
       entryDir = spec.get ("entry_direction", "").asString ();
       exitDir = spec.get ("exit_direction", "").asString ();
       collectGold = spec.get ("collect_gold", false).asBool ();
+      runSalt = spec.get ("run_salt", "").asString ();
 
       stats = ParseStatsJson (spec["stats"]);
 
@@ -341,11 +352,12 @@ RunSolve (int argc, char** argv)
         }
     }
   else
-    ParseGameArgs (argc, argv, 2, seed, depth, hp, maxHp, stats, potions);
+    ParseGameArgs (argc, argv, 2, seed, depth, hp, maxHp, stats, potions,
+                   &runSalt);
 
   const auto game = rog::PlayToGate (seed, depth, stats, hp, maxHp, potions,
                                      constraints, entryDir, exitDir,
-                                     collectGold);
+                                     collectGold, runSalt);
 
   Json::Value out (Json::objectValue);
   out["survived"] = game.HasSurvived ();
@@ -436,6 +448,7 @@ RunDuel (int argc, char** argv)
      hidden round; that is fine for producing a log the GSP must accept,
      which is all this is for.  */
   const bool fog = spec.get ("fog", false).asBool ();
+  const std::string runSalt = spec.get ("run_salt", "").asString ();
   const std::string policy = spec.get ("policy", "step").asString ();
   if (policy != "step" && policy != "travel")
     {
@@ -480,7 +493,7 @@ RunDuel (int argc, char** argv)
     }
 
   auto game = rog::DungeonGame::CreateDuel (seed, depth, setups, visitId,
-                                            constraints, fog);
+                                            constraints, fog, runSalt);
   std::vector<rog::LoggedAction> log;
   int hiddenRounds = 0;
 
@@ -571,7 +584,7 @@ RunDuel (int argc, char** argv)
      live run did before handing it out.  */
   const auto replay = rog::DungeonGame::ReplayDuel (seed, depth, setups,
                                                     visitId, log, constraints,
-                                                    fog);
+                                                    fog, runSalt);
   if (replay.GetMergedLog ().size () != log.size ()
         || replay.GetDuelWinner () != game.GetDuelWinner ())
     {
@@ -631,9 +644,12 @@ main (int argc, char** argv)
   int depth, hp, maxHp;
   rog::PlayerStats stats;
   rog::DungeonGame::PotionList potions;
-  ParseGameArgs (argc, argv, 1, seed, depth, hp, maxHp, stats, potions);
+  std::string runSalt;
+  ParseGameArgs (argc, argv, 1, seed, depth, hp, maxHp, stats, potions,
+                 &runSalt);
 
-  auto game = rog::DungeonGame::Create (seed, depth, stats, hp, maxHp, potions);
+  auto game = rog::DungeonGame::Create (seed, depth, stats, hp, maxHp, potions,
+                                        {}, "", {}, runSalt);
 
   Json::StreamWriterBuilder writer;
   writer["indentation"] = "";

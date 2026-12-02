@@ -24,12 +24,14 @@ namespace
 Json::Value
 FindPathToGate (const std::string& seed, int depth,
                 const PlayerStats& stats, int hp, int maxHp,
-                const std::string& targetGateDir)
+                const std::string& targetGateDir,
+                const std::string& runSalt)
 {
   /* Include starting potions (3x health_potion from registration)
      to match what the GSP replay does.  */
   DungeonGame::PotionList potions = {{"health_potion", 3}};
-  auto game = DungeonGame::Create (seed, depth, stats, hp, maxHp, potions);
+  auto game = DungeonGame::Create (seed, depth, stats, hp, maxHp, potions,
+                                   {}, "", {}, runSalt);
 
   /* Find the target gate position.  */
   int gateX = -1, gateY = -1;
@@ -99,7 +101,8 @@ FindPathToGate (const std::string& seed, int depth,
      We actually simulate the game to handle monsters on the path
      correctly (attacks instead of movement, waits to kill adjacent).  */
   DungeonGame::PotionList simPotions = {{"health_potion", 3}};
-  auto simGame = DungeonGame::Create (seed, depth, stats, hp, maxHp, simPotions);
+  auto simGame = DungeonGame::Create (seed, depth, stats, hp, maxHp,
+                                      simPotions, {}, "", {}, runSalt);
   Json::Value actions (Json::arrayValue);
   Pos prev = start;
 
@@ -163,7 +166,7 @@ FindPathToGate (const std::string& seed, int depth,
 Json::Value
 GetReplayResults (const std::string& seed, int depth,
                    const PlayerStats& stats, int hp, int maxHp,
-                   const Json::Value& actions)
+                   const Json::Value& actions, const std::string& runSalt)
 {
   std::vector<Action> replayActions;
   for (const auto& aj : actions)
@@ -189,7 +192,8 @@ GetReplayResults (const std::string& seed, int depth,
 
   DungeonGame::PotionList potions = {{"health_potion", 3}};
   auto game = DungeonGame::Replay (seed, depth, stats, hp, maxHp,
-                                    potions, replayActions);
+                                    potions, replayActions, {}, "", {},
+                                    runSalt);
 
   Json::Value results (Json::objectValue);
   results["survived"] = game.HasSurvived ();
@@ -237,7 +241,8 @@ protected:
     Json::Value moves (Json::arrayValue);
     moves.append (obj);
 
-    MoveProcessor proc (GetHandle (), height, nextVisitId);
+    MoveProcessor proc (GetHandle (), height, nextVisitId,
+                        "blk" + std::to_string (height));
     proc.ProcessAll (moves);
   }
 
@@ -267,11 +272,13 @@ TEST_F (GateTraversalTests, ExitThroughWestGateReturnsToOrigin)
     "SELECT `seed` FROM `segments` WHERE `world_x` = 1 AND `world_y` = 0");
 
   /* Find actions to reach the west gate (which links back to segment 0).  */
-  Json::Value actions = FindPathToGate (seed, 1, defaultStats, 500, 500, "west");
+  Json::Value actions = FindPathToGate (seed, 1, defaultStats, 500, 500, "west",
+                                        RunSalt (1, "blk300"));
   ASSERT_GT (actions.size (), 0u) << "Could not find path to west gate";
 
   /* Get expected replay results.  */
-  Json::Value results = GetReplayResults (seed, 1, defaultStats, 500, 500, actions);
+  Json::Value results = GetReplayResults (seed, 1, defaultStats, 500, 500, actions,
+                                            RunSalt (1, "blk300"));
   ASSERT_TRUE (results["survived"].asBool ()) << "Replay should survive via gate";
   ASSERT_EQ (results["exit_gate"].asString (), "west");
 
@@ -322,8 +329,10 @@ TEST_F (GateTraversalTests, TravelBackAndForth)
   /* Enter and exit through west gate to confirm.  */
   ProcessMove ("alice", R"({"ec": {"x": 1, "y": 0}})", 300);
 
-  Json::Value actions = FindPathToGate (seed, 1, defaultStats, 500, 500, "west");
-  Json::Value results = GetReplayResults (seed, 1, defaultStats, 500, 500, actions);
+  Json::Value actions = FindPathToGate (seed, 1, defaultStats, 500, 500, "west",
+                                        RunSalt (1, "blk300"));
+  Json::Value results = GetReplayResults (seed, 1, defaultStats, 500, 500, actions,
+                                            RunSalt (1, "blk300"));
 
   {
     Json::Value xcMove (Json::objectValue);
