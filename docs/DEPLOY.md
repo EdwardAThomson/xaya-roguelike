@@ -77,8 +77,13 @@ cmake --build build -j$(nproc)
 Frontend (`xaya-roguelike-frontend`):
 
 ```bash
-npx tsc          # compiles src/ -> dist/
+npm ci           # TypeScript plus the three pinned runtime packages for fog duels
+npm run build    # compiles src/ -> dist/, then copies the runtime packages to dist/vendor/
 ```
+
+Plain `npx tsc` is not enough: the page's import map points into
+`dist/vendor/`, which only `npm run build` fills, so a page built with `tsc`
+alone does not load.
 
 The frontend auto-selects endpoints: served from a real domain it uses the
 same-origin `/gsp` and `/proxy` paths (see `src/config.ts`); served from
