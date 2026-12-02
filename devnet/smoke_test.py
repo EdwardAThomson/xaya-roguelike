@@ -124,7 +124,8 @@ def stakedDuel (e, gsp, log):
   # A new character has no gold, so each duellist plays one run on the
   # arena collecting coins before staking any.
   for name in ("alice", "bob"):
-    earned = duel.FarmGold (gsp, PLAY_BINARY, move, mine, name, arena, "west")
+    earned = duel.FarmGold (gsp, PLAY_BINARY, move, mine, name, arena, "west",
+        settle=lambda n, d: duel.SendMove (e, n, d))
     log.info ("  %s earned %d gold, holds %d" % (name, earned, gold (name)))
 
   # The item stake: each takes off their starting leather armour (equipped

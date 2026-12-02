@@ -214,43 +214,61 @@ def SendMove (env, name, data):
     raise RuntimeError ("%d-byte move by %s reverted (gas used %d)"
                         % (len (mv), name, rcpt.gasUsed))
 
-def FarmGold (gsp, playBinary, move, mine, name, seg, entryDir):
+FARM_ATTEMPTS = 5
+
+def FarmGold (gsp, playBinary, move, mine, name, seg, entryDir, settle=None):
   """Plays one solo run on confirmed segment `seg` to earn gold: walk in
   through the gate facing `entryDir`, collect every reachable pile of gold
   coins, and walk back out the same way (so the player ends where they
   started).  `move (name, data)` sends a game move and `mine ()` confirms
   it.  Returns the gold the run earned, or raises if it did not survive.
+  `settle (name, data)`, when given, sends the settling gate-walk instead
+  of `move`: a freshly salted run can carry a long action log, and xayax's
+  default 500K gas silently reverts it (use SendMove).
 
   The solver has to know the entry gate the GSP spawns the player at, and
   a plain gate-walk from the neighbouring cell gives exactly that."""
   opposite = {"north": "south", "south": "north",
               "east": "west", "west": "east"}
-  move (name, {"gw": {"dir": opposite[entryDir]}})
-  mine ()
-  p = unwrap (gsp.getplayerinfo (name))
-  assert p["in_channel"] and p["segment"] == seg, \
-      "%s did not walk into %s: %s" % (name, seg, p["segment"])
 
-  segInfo = unwrap (gsp.getsegmentinfo (seg["x"], seg["y"]))
-  potions = sum (it["quantity"] for it in p["inventory"]
-                 if it["item_id"] == "health_potion" and it["slot"] == "bag")
-  spec = {
-    "seed": segInfo["seed"], "depth": segInfo["depth"],
-    "hp": p["hp"], "max_hp": p["max_hp"], "stats": EffectiveStats (p),
-    "potions": potions, "entry_direction": entryDir,
-    "exit_direction": entryDir, "collect_gold": True,
-    "constraints": Constraints (segInfo),
-    "run_salt": (p.get ("active_visit") or {}).get ("run_salt", ""),
-  }
-  out = subprocess.run ([playBinary, "--solve", json.dumps (spec)],
-                        capture_output=True, text=True)
-  proof = json.loads (out.stdout.strip ().splitlines ()[-1])
-  if not proof["survived"]:
-    raise RuntimeError ("gold run on %s did not survive for %s"
-                        % (seg, name))
+  # Every visit is freshly populated (its run salt), so a gold sweep that
+  # one visit makes lethal another may not.  When the solver dies, walk
+  # back out for free (a bare gate-walk off a confirmed segment is a
+  # transit) and try again in a new visit.
+  for attempt in range (FARM_ATTEMPTS):
+    move (name, {"gw": {"dir": opposite[entryDir]}})
+    mine ()
+    p = unwrap (gsp.getplayerinfo (name))
+    assert p["in_channel"] and p["segment"] == seg, \
+        "%s did not walk into %s: %s" % (name, seg, p["segment"])
+
+    segInfo = unwrap (gsp.getsegmentinfo (seg["x"], seg["y"]))
+    potions = sum (it["quantity"] for it in p["inventory"]
+                   if it["item_id"] == "health_potion" and it["slot"] == "bag")
+    spec = {
+      "seed": segInfo["seed"], "depth": segInfo["depth"],
+      "hp": p["hp"], "max_hp": p["max_hp"], "stats": EffectiveStats (p),
+      "potions": potions, "entry_direction": entryDir,
+      "exit_direction": entryDir, "collect_gold": True,
+      "constraints": Constraints (segInfo),
+      "run_salt": (p.get ("active_visit") or {}).get ("run_salt", ""),
+    }
+    out = subprocess.run ([playBinary, "--solve", json.dumps (spec)],
+                          capture_output=True, text=True)
+    proof = json.loads (out.stdout.strip ().splitlines ()[-1])
+    if proof["survived"]:
+      break
+
+    move (name, {"gw": {"dir": entryDir}})
+    mine ()
+    assert not unwrap (gsp.getplayerinfo (name))["in_channel"], \
+        "%s could not transit back out of %s" % (name, seg)
+  else:
+    raise RuntimeError ("gold run on %s did not survive for %s in %d visits"
+                        % (seg, name, FARM_ATTEMPTS))
 
   gold0 = p["gold"]
-  move (name, {"gw": {"dir": entryDir, "settlement": {
+  (settle or move) (name, {"gw": {"dir": entryDir, "settlement": {
     "results": {"survived": True, "xp": proof["xp"], "gold": proof["gold"],
                 "kills": proof["kills"]},
     "actions": proof["actions"],
