@@ -516,13 +516,32 @@ TEST (FogDuelTests, AFogLogDoesNotReplayAsAnOpenDuel)
   DriveDuel (game, DUEL_FIXTURE_VISIT_ID, rounds, log);
   ASSERT_TRUE (game.IsGameOver ());
 
-  const auto open = DungeonGame::ReplayDuel (
+  /* Walk both through the log side by side.  This fixture happens to end
+     in the same place either way (since the bump is judged at round open,
+     the closing fight resolves identically), so compare the board as it
+     goes rather than only the outcome: the fog spawn and the hidden
+     rounds put the duellists somewhere else along the way.  */
+  auto fogged = FogFixtureDuel ();
+  auto open = DungeonGame::CreateDuel (
       DUEL_FIXTURE_SEED, DUEL_FIXTURE_DEPTH, DuelFixtureSetups (),
-      DUEL_FIXTURE_VISIT_ID, log);
-  EXPECT_TRUE (open.GetDuelWinner () != game.GetDuelWinner ()
-                 || open.GetPlayerHp (0) != game.GetPlayerHp (0)
-                 || open.GetPlayerHp (1) != game.GetPlayerHp (1)
-                 || open.GetMergedLog ().size () != log.size ());
+      DUEL_FIXTURE_VISIT_ID);
+  bool differed = false;
+  for (const auto& la : log)
+    {
+      const bool a = fogged.ProcessAction (la.actor, la.action);
+      const bool b = open.ProcessAction (la.actor, la.action);
+      if (a != b)
+        {
+          differed = true;
+          break;
+        }
+      for (int i = 0; i < 2; i++)
+        if (fogged.GetPlayerX (i) != open.GetPlayerX (i)
+              || fogged.GetPlayerY (i) != open.GetPlayerY (i)
+              || fogged.GetPlayerHp (i) != open.GetPlayerHp (i))
+          differed = true;
+    }
+  EXPECT_TRUE (differed);
 }
 
 } // anonymous namespace

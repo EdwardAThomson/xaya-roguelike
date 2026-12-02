@@ -189,6 +189,59 @@ TEST (DuelParityTests, TravelVector)
              " hash=3e90e1a28d025a2c6966a856468c510ee6e9d76a4e2fd065233874824ce26535");
 }
 
+/* The bump is judged at round open (ENGINE_BATCH item 17).  The fixture's
+   six approach rounds leave participant 1 directly above participant 0.
+   Then: 0 steps back while 1 bumps 0's old tile, which is an attack
+   because 0 stood there when the round opened; and 0 steps up into the
+   tile between them while 1 steps down into it, which is NOT a bump
+   because it was empty at round open, so 1's move is played as a wait.  */
+const std::vector<std::string> DUEL_BUMP_ROUNDS = {
+  "move 0 1,0000000000000000000000000000b001|move 0 1,1000000000000000000000000000b001",
+  "move 0 -1,0000000000000000000000000000b002|move 0 1,1000000000000000000000000000b002",
+};
+
+TEST (DuelParityTests, RoundOpenBumpVector)
+{
+  auto rounds = ParseRounds (std::vector<std::string> (
+      DUEL_FIXTURE_ROUNDS.begin (),
+      DUEL_FIXTURE_ROUNDS.begin () + DUEL_APPROACH_ROUNDS));
+  for (const auto& r : ParseRounds (DUEL_BUMP_ROUNDS))
+    rounds.push_back (r);
+
+  auto game = DungeonGame::CreateDuel (DUEL_FIXTURE_SEED, DUEL_FIXTURE_DEPTH,
+                                        DuelFixtureSetups (),
+                                        DUEL_FIXTURE_VISIT_ID);
+  std::vector<LoggedAction> log;
+  std::string stops;
+  for (const auto& round : rounds)
+    {
+      DriveDuel (game, DUEL_FIXTURE_VISIT_ID, {round}, log);
+      char buf[64];
+      std::snprintf (buf, sizeof (buf), " %d,%d/%d,%d",
+                     game.GetPlayerX (0), game.GetPlayerY (0),
+                     game.GetPlayerX (1), game.GetPlayerY (1));
+      stops += buf;
+    }
+
+  auto replay = DungeonGame::ReplayDuel (DUEL_FIXTURE_SEED,
+                                          DUEL_FIXTURE_DEPTH,
+                                          DuelFixtureSetups (),
+                                          DUEL_FIXTURE_VISIT_ID, log);
+  ASSERT_EQ (replay.GetMergedLog ().size (), log.size ());
+  EXPECT_EQ (DuelParityLine ("", replay, log), DuelParityLine ("", game, log));
+
+  const std::string line
+      = DuelParityLine (("PARITY-DUEL-BUMP" + stops).c_str (), game, log);
+  std::printf ("%s\n", line.c_str ());
+  EXPECT_EQ (line,
+             "PARITY-DUEL-BUMP 56,38/52,34 56,38/53,34 56,38/54,34 56,38/55,34 "
+             "56,38/56,35 56,37/56,36 56,38/56,36 56,37/56,36 "
+             "p0[dead=0 exited=0 absent=0 xp=0 gold=0 kills=0 hp=89 dmg=0 pvp=0 death=0 exit=] "
+             "p1[dead=0 exited=0 absent=0 xp=0 gold=0 kills=0 hp=95 dmg=0 pvp=11 death=0 exit=] "
+             "winner=-1 rounds=8 entries=48 "
+             "hash=7738b2af7bf3de00f1f0d5f7a4d094989e3c8316445ed9e3d0a2526e7f0ee651");
+}
+
 /* Concession: participant 0 steps onto the gate it walked in through and
    leaves.  Exiting a duel is a forfeit, not an escape -- the opponent wins
    on the spot (spec section 5) -- so this vector pins the one outcome that

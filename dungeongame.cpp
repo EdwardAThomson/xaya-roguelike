@@ -252,6 +252,26 @@ DungeonGame::BeginRound ()
                   && !Sees (players[0].x, players[0].y,
                             players[1].x, players[1].y);
   std::fill (hiddenPending.begin (), hiddenPending.end (), 0);
+
+  roundOpenX.assign (players.size (), 0);
+  roundOpenY.assign (players.size (), 0);
+  for (size_t i = 0; i < players.size (); i++)
+    {
+      roundOpenX[i] = players[i].x;
+      roundOpenY[i] = players[i].y;
+    }
+}
+
+int
+DungeonGame::OpponentAtRoundOpen (const int x, const int y,
+                                  const int self) const
+{
+  for (size_t j = 0; j < players.size (); j++)
+    if (static_cast<int> (j) != self && IsActive (j)
+          && j < roundOpenX.size ()
+          && roundOpenX[j] == x && roundOpenY[j] == y)
+      return j;
+  return -1;
 }
 
 void
@@ -1217,13 +1237,16 @@ DungeonGame::ApplyActionEffects (const int actor, const Action& action)
               }
             validAction = true;
           }
-        else if (mode == Mode::Duel && PlayerAt (nx, ny) != -1
-                 && PlayerAt (nx, ny) != actor)
+        else if (mode == Mode::Duel
+                 && OpponentAtRoundOpen (nx, ny, actor) != -1)
           {
             /* Moving into a hostile participant is an attack (pvp spec
-               section 4).  In co-op the same tile is simply blocked,
-               which is what every existing replay verified against.  */
-            const int victim = PlayerAt (nx, ny);
+               section 4), judged against where they stood when the round
+               opened (ENGINE_BATCH item 17).  Both duellists chose
+               against that board, so a bump at a tile the opponent is
+               stepping off this same round still lands: otherwise whether
+               it hit or walked in would turn on whose name sorts first.  */
+            const int victim = OpponentAtRoundOpen (nx, ny, actor);
             auto& d = players[victim];
             const auto result
                 = PlayerAttackPlayer (p.stats, d.stats, rng);
@@ -1238,8 +1261,29 @@ DungeonGame::ApplyActionEffects (const int actor, const Action& action)
               }
             validAction = true;
           }
+        else if (mode == Mode::Coop && PlayerAt (nx, ny) != -1
+                 && PlayerAt (nx, ny) != actor)
+          {
+            /* Bumping an ally swaps places (ENGINE_BATCH item 16), so a
+               one-wide corridor no longer stops a party.  No tile ever
+               holds two players.  PlayerAt sees only the active, so the
+               dead, the absent, the exited and anyone still waiting to
+               walk in can never be swapped with.  The ally's new tile is
+               the one the mover is leaving, which is floor by
+               construction.  */
+            auto& ally = players[PlayerAt (nx, ny)];
+            ally.x = p.x;
+            ally.y = p.y;
+            p.x = nx;
+            p.y = ny;
+            validAction = true;
+          }
         else if (IsWalkable (nx, ny, actor))
           {
+            /* In a duel a tile the opponent only stepped onto during this
+               round is not a bump (it was empty when both chose): it is
+               simply occupied, IsWalkable refuses it, and the move is
+               played as a wait.  */
             p.x = nx;
             p.y = ny;
             validAction = true;
@@ -1416,7 +1460,12 @@ DungeonGame::ApplyActionEffects (const int actor, const Action& action)
           {
             const int nx = p.x + action.dx;
             const int ny = p.y + action.dy;
-            if (!IsWalkable (nx, ny, actor))
+            /* In a duel the opponent's round-open tile is theirs for the
+               whole round, exactly as for a bump: walking through it must
+               not depend on whether they moved off it first.  */
+            if (!IsWalkable (nx, ny, actor)
+                  || (mode == Mode::Duel
+                        && OpponentAtRoundOpen (nx, ny, actor) != -1))
               {
                 if (step == 0)
                   return false;

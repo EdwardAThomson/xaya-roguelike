@@ -79,6 +79,14 @@ namespace rog
  *      never renumbers a checkpointed action.  Every participant of a run
  *      without a late joiner has index 0, so those replay exactly as under
  *      version 3 and no existing vector moves for this item.
+ *      Walking past each other: in co-op, a move into an active ally's
+ *      tile swaps the two instead of being blocked.  In a duel, a bump is
+ *      judged against the positions the round OPENED with: a move into
+ *      the opponent's round-open tile is an attack (it lands even if they
+ *      moved off it earlier in the round), a tile the opponent entered
+ *      this round is a plain blocked move, and a travel step onto the
+ *      opponent's round-open tile stops the travel.  No pinned duel or fog
+ *      vector moves, because none of them contains such a bump.
  */
 constexpr int RULES_VERSION = 4;
 

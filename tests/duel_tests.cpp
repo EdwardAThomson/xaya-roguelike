@@ -338,16 +338,60 @@ TEST_F (DuelEngineTests, BumpingAHostileParticipantAttacks)
   EXPECT_EQ (game.GetXpPool (), 0);
 }
 
-TEST_F (DuelEngineTests, CoopBlocksInsteadOfAttacking)
+TEST_F (DuelEngineTests, BumpIsJudgedAtRoundOpen)
+{
+  /* ENGINE_BATCH item 17.  Participant 0 steps back off its tile while
+     participant 1, later in canonical order, bumps that same tile.  Both
+     chose against the board as the round opened, when 0 stood there, so
+     it is an attack -- exactly what it would have been had 1 acted first
+     -- and 1 does not walk into the tile 0 vacated.  */
+  auto game = DungeonGame::CreateDuel (SEED, DEPTH, TwoSetups (), VISIT);
+  Converge (game, 1000);
+  ASSERT_EQ (game.GetPlayerY (0), 37);
+  ASSERT_EQ (game.GetPlayerY (1), 36);
+
+  PlayRound (game, MoveAction (0, 1), MoveAction (0, 1), 40);
+
+  EXPECT_EQ (game.GetPlayerY (0), 38);
+  EXPECT_EQ (game.GetPlayerY (1), 36);
+  EXPECT_EQ (game.GetPvpDamage (1) > 0, game.GetPlayerHp (0) < 100);
+}
+
+TEST_F (DuelEngineTests, TileTakenThisRoundIsNotABump)
+{
+  /* The other way round: a tile that was EMPTY when the round opened is
+     no bump, even once the opponent has stepped onto it earlier in the
+     round.  It is simply occupied, so the later move is played as a wait
+     and nobody is hit.  */
+  auto game = DungeonGame::CreateDuel (SEED, DEPTH, TwoSetups (), VISIT);
+  Converge (game, 2000);
+  ASSERT_NE (game.GetDungeon ().GetTile (55, 36), Tile::Wall);
+  const int hp0 = game.GetPlayerHp (0);
+
+  /* 0 at (56, 37) steps up-left to (55, 36); 1 at (56, 36) steps left
+     onto the same tile.  */
+  PlayRound (game, MoveAction (-1, -1), MoveAction (-1, 0), 60);
+
+  EXPECT_EQ (game.GetPlayerX (0), 55);
+  EXPECT_EQ (game.GetPlayerY (0), 36);
+  EXPECT_EQ (game.GetPlayerX (1), 56);
+  EXPECT_EQ (game.GetPlayerY (1), 36);
+  EXPECT_EQ (game.GetPvpDamage (1), 0);
+  EXPECT_EQ (game.GetPlayerHp (0), hp0);
+}
+
+TEST_F (DuelEngineTests, CoopSwapsInsteadOfAttacking)
 {
   auto game = DungeonGame::CreateMulti (SEED, DEPTH, TwoSetups ());
   const int hpBefore = game.GetPlayerHp (1);
+  const int x1 = game.GetPlayerX (1), y1 = game.GetPlayerY (1);
 
-  /* The same bump in a co-op run is simply an invalid move, exactly as
-     it has always been: this is what every settled co-op run verified
-     against, so it cannot change.  */
-  EXPECT_FALSE (game.ProcessAction (0, MoveAction (0, -1)));
+  /* The same bump in a co-op run never hurts: it swaps the two allies
+     (ENGINE_BATCH item 16).  */
+  EXPECT_TRUE (game.ProcessAction (0, MoveAction (0, -1)));
   EXPECT_EQ (game.GetPlayerHp (1), hpBefore);
+  EXPECT_EQ (game.GetPlayerX (0), x1);
+  EXPECT_EQ (game.GetPlayerY (0), y1);
 }
 
 TEST_F (DuelEngineTests, SaltsDecideTheRoundsEntropy)

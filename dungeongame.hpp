@@ -331,7 +331,18 @@ private:
   std::vector<Action> hiddenMoves;
   std::vector<char> hiddenPending;
 
-  /** Decides the mode of the round that is about to start.  */
+  /** Where each participant stood when the current duel round opened
+      (ENGINE_BATCH item 17).  A bump is judged against these, not against
+      wherever the canonical order has moved people to so far.  */
+  std::vector<int> roundOpenX;
+  std::vector<int> roundOpenY;
+
+  /** The active participant other than `self` who stood on (x, y) when
+      the round opened, or -1.  Duels only.  */
+  int OpponentAtRoundOpen (int x, int y, int self) const;
+
+  /** Decides the mode of the round that is about to start, and records
+      where everyone stands as it opens.  */
   void BeginRound ();
 
   /** Walks a hidden round's held-back movement in lockstep, cuts it at

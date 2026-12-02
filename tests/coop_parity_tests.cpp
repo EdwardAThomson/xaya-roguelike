@@ -319,6 +319,34 @@ TEST (CoopParityTests, MixedEntrySpawnVector)
   EXPECT_EQ (std::string (buf), "PARITY-MIXEDGATE p0[14,38] p1[65,29]");
 }
 
+/**
+ * Walking past each other (ENGINE_BATCH item 16): bumping an ally swaps
+ * the two.  The same-gate spawn above puts participant 1 diagonally next
+ * to participant 0; they swap, swap back, and swap again, with a monster
+ * pass between rounds.
+ */
+TEST (CoopParityTests, SwapVector)
+{
+  auto setups = CoopFixtureSetups ();
+  setups[0].entryDir = "south";
+  setups[1].entryDir = "south";
+  const auto log = ParseCanonicalLog (
+      "0 move -1 -1;1 move -1 -1;0 wait;1 move 1 1;");
+  auto game = DungeonGame::ReplayMulti ("parity-equip", 3, setups, log);
+  ASSERT_EQ (game.GetMergedLog ().size (), log.size ());
+
+  char buf[128];
+  std::snprintf (buf, sizeof (buf), "PARITY-COOP-SWAP p0[%d,%d] p1[%d,%d]",
+                 game.GetPlayerX (0), game.GetPlayerY (0),
+                 game.GetPlayerX (1), game.GetPlayerY (1));
+  const std::string line = std::string (buf)
+      + " hash=" + SettleLogHash (COOP_FIXTURE_VISIT_ID, log);
+  std::printf ("%s\n", line.c_str ());
+  EXPECT_EQ (line,
+             "PARITY-COOP-SWAP p0[13,37] p1[14,38] "
+             "hash=5590f7f7df70c542ca6e80451827516e70309780489848b5c5b6e6e7df3e2dd5");
+}
+
 TEST (CoopParityTests, SettleLogHashVector)
 {
   /* One entry of every action type, so the whole canonical encoding is

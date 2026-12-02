@@ -805,20 +805,42 @@ TEST_F (CoopEngineTests, MonstersActOncePerRoundNotPerAction)
   EXPECT_NE (game.SerializeRng (), fresh.SerializeRng ());
 }
 
-TEST_F (CoopEngineTests, PlayersBlockEachOther)
+TEST_F (CoopEngineTests, BumpingAnAllySwapsPlaces)
 {
   auto game = CreateCoop ();
 
-  const int dx = game.GetPlayerX (1) - game.GetPlayerX (0);
-  const int dy = game.GetPlayerY (1) - game.GetPlayerY (0);
+  const int x0 = game.GetPlayerX (0), y0 = game.GetPlayerY (0);
+  const int x1 = game.GetPlayerX (1), y1 = game.GetPlayerY (1);
+  const int dx = x1 - x0;
+  const int dy = y1 - y0;
   ASSERT_TRUE (dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1)
       << "expected ring spawn adjacent to the centre";
 
-  /* Moving onto the other participant's tile is invalid; the turn is
-     not consumed.  */
-  EXPECT_FALSE (game.ProcessAction (0, MoveAction (dx, dy)));
-  EXPECT_EQ (game.NextActor (), 0);
-  EXPECT_EQ (game.GetTurnCount (), 0);
+  /* Moving onto an ally exchanges the two (ENGINE_BATCH item 16): the turn
+     is consumed and nobody is hurt.  */
+  const int hp1 = game.GetPlayerHp (1);
+  EXPECT_TRUE (game.ProcessAction (0, MoveAction (dx, dy)));
+  EXPECT_EQ (game.GetPlayerX (0), x1);
+  EXPECT_EQ (game.GetPlayerY (0), y1);
+  EXPECT_EQ (game.GetPlayerX (1), x0);
+  EXPECT_EQ (game.GetPlayerY (1), y0);
+  EXPECT_EQ (game.GetPlayerHp (1), hp1);
+  EXPECT_EQ (game.NextActor (), 1);
+  EXPECT_EQ (game.GetTurnCount (), 1);
+}
+
+TEST_F (CoopEngineTests, PendingJoinerIsOffTheBoard)
+{
+  /* A pending joiner is not on the board, so nobody can swap with them,
+     which is what makes checklist question 1 (a swap onto a joiner's
+     spawn in the same round) impossible: the joiner is placed only
+     between actions, onto a tile the late scan sees as free.  */
+  auto setups = std::vector<DungeonGame::PlayerSetup> {Setup (), Setup ()};
+  setups[1].joinAt = 2;
+  auto late = DungeonGame::CreateMulti ("coop_seed", 1, setups);
+  EXPECT_TRUE (late.IsPlayerPending (1));
+  EXPECT_FALSE (late.IsPlayerActive (1));
+  EXPECT_EQ (late.GetPlayerX (1), -1);
 }
 
 TEST_F (CoopEngineTests, ReplayMultiReproducesLiveRun)
