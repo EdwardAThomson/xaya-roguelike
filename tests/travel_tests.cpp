@@ -201,9 +201,13 @@ TEST (TravelTests, AnAllyDoesNotInterruptButAnOpponentDoes)
 {
   /* Co-op: participant 1 starts one tile above the mouth and walks north
      with participant 0 in plain view the whole way; only the wall at the
-     corridor's top stops it.  */
+     corridor's top stops it.  The run salt is one whose population keeps
+     every monster out of sight of that corridor (a party's bigger
+     population puts one in view under the unsalted stream), so the only
+     thing in view is the ally.  */
   auto coop = DungeonGame::CreateMulti ("duel-parity-1", 3,
-                                         PairThroughSouthGate ());
+                                         PairThroughSouthGate (), {},
+                                         "quiet1");
   ASSERT_EQ (coop.GetPlayerY (1), 37);
   ASSERT_TRUE (coop.ProcessAction (0, Wait ()));
   ASSERT_TRUE (coop.ProcessAction (1, Travel (0, -1)));

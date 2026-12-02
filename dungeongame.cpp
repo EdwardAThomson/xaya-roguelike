@@ -607,6 +607,9 @@ DungeonGame::PlacePlayer (const int i, const std::string& entryDir,
         }
     }
 
+  p.anchorX = cx;
+  p.anchorY = cy;
+
   /* A duel spaces its participants out along the way in (pvp spec
      section 2d): participant i stands DUEL_SPAWN_SPACING * i walking steps
      from its anchor, so the duellists still arrive where they walked in but
@@ -899,17 +902,42 @@ DungeonGame::Build (const std::string& seed, const int depth,
      round's actions.  */
   if (!fog)
     {
-      /* Spawn monsters (away from players).  */
-      game.monsters = SpawnMonsters (game.dungeon, depth, game.rng);
+      /* Spawn monsters (away from players).  A co-op run spawns for the
+         participants who walk in at the start, +50% per extra one
+         (ENGINE_BATCH item 18); each later arrival brings their own share
+         (ActivateDue).  A duel's arena is the segment's solo population,
+         as it always was.  */
+      int present = 0;
+      for (const auto& p : game.players)
+        if (!p.pending)
+          ++present;
+      const int count = mode == Mode::Coop
+          ? ScaledMonsterCount (depth, present)
+          : BaseMonsterCount (depth);
+      game.monsters = SpawnMonsters (game.dungeon, depth, game.rng, count,
+                                     {}, nullptr);
 
-      /* Remove any monster that spawned on or near any participant.  */
+      /* Remove any monster that spawned on or near where a participant
+         walked in.  In co-op that is the entry spot, not each
+         participant's own tile: a party coming through one gate clears
+         one patch, so the clear no longer eats more of a bigger party's
+         population (item 18).  For a solo run the two are the same tile.
+         A duellist is spaced away from their entry spot on purpose, and
+         keeps the clear around where they actually stand.  */
+      const bool byAnchor = mode == Mode::Coop;
       game.monsters.erase (
         std::remove_if (game.monsters.begin (), game.monsters.end (),
-          [&game] (const Monster& m)
+          [&game, byAnchor] (const Monster& m)
             {
               for (const auto& p : game.players)
-                if (!p.pending && ManhattanDist (m.x, m.y, p.x, p.y) < 5)
-                  return true;
+                {
+                  if (p.pending)
+                    continue;
+                  const int px = byAnchor ? p.anchorX : p.x;
+                  const int py = byAnchor ? p.anchorY : p.y;
+                  if (ManhattanDist (m.x, m.y, px, py) < 5)
+                    return true;
+                }
               return false;
             }),
         game.monsters.end ());
@@ -1549,7 +1577,47 @@ DungeonGame::ActivateDue ()
          the round that is open, or of the next one if it just closed.  */
       p.pending = false;
       PlacePlayer (i, p.entryDir, true);
+      SpawnReinforcements ();
     }
+}
+
+void
+DungeonGame::SpawnReinforcements ()
+{
+  /* A seat filled mid-run brings its share of the population with it
+     (ENGINE_BATCH item 18): the difference between the scaled counts for
+     everyone who has walked in so far and for one fewer, so a party that
+     filled up one by one ends with exactly the count it would have
+     spawned with together.  They are drawn from the game stream like the
+     opening spawn, never on a living monster and never within Manhattan
+     5 of anyone active, so nobody, the newcomer included, finds one at
+     their elbow.  Co-op only: a join in progress is co-op only.  */
+  if (fog || mode != Mode::Coop)
+    return;
+
+  int entered = 0;
+  for (const auto& p : players)
+    if (!p.pending)
+      ++entered;
+  const int extra = ScaledMonsterCount (depth, entered)
+                      - ScaledMonsterCount (depth, entered - 1);
+
+  std::vector<std::pair<int, int>> occupied;
+  for (const auto& m : monsters)
+    if (m.alive)
+      occupied.push_back ({m.x, m.y});
+  auto nearSomeone = [this] (const int x, const int y)
+    {
+      for (size_t j = 0; j < players.size (); j++)
+        if (IsActive (j) && ManhattanDist (x, y, players[j].x,
+                                           players[j].y) < 5)
+          return true;
+      return false;
+    };
+
+  for (auto& m : SpawnMonsters (dungeon, depth, rng, extra, occupied,
+                                nearSomeone))
+    monsters.push_back (std::move (m));
 }
 
 void

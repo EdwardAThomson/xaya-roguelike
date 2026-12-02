@@ -66,8 +66,29 @@ CreateMonster (const MonsterTemplate& tmpl, const int x, const int y,
   return m;
 }
 
+int
+BaseMonsterCount (const int depth)
+{
+  return 8 + depth * 2;
+}
+
+int
+ScaledMonsterCount (const int depth, const int seats)
+{
+  return BaseMonsterCount (depth) * (seats + 1) / 2;
+}
+
 std::vector<Monster>
 SpawnMonsters (const Dungeon& dungeon, const int depth, std::mt19937& rng)
+{
+  return SpawnMonsters (dungeon, depth, rng, BaseMonsterCount (depth), {},
+                        nullptr);
+}
+
+std::vector<Monster>
+SpawnMonsters (const Dungeon& dungeon, const int depth, std::mt19937& rng,
+               const int count, std::vector<std::pair<int, int>> occupied,
+               const std::function<bool (int, int)>& blocked)
 {
   /* Collect eligible templates for this depth.  */
   const auto& allTemplates = GetMonsterTemplates ();
@@ -79,7 +100,6 @@ SpawnMonsters (const Dungeon& dungeon, const int depth, std::mt19937& rng)
   if (eligible.empty ())
     return {};
 
-  const int count = 8 + depth * 2;
   std::vector<Monster> monsters;
 
   /* Collect all valid floor positions for spawning.  */
@@ -92,8 +112,7 @@ SpawnMonsters (const Dungeon& dungeon, const int depth, std::mt19937& rng)
   if (floorTiles.empty ())
     return {};
 
-  /* Track occupied positions to avoid stacking.  */
-  std::vector<std::pair<int, int>> occupied;
+  /* `occupied` tracks positions taken, so monsters never stack.  */
 
   for (int i = 0; i < count && !floorTiles.empty (); i++)
     {
@@ -115,7 +134,7 @@ SpawnMonsters (const Dungeon& dungeon, const int depth, std::mt19937& rng)
             break;
           }
 
-      if (taken)
+      if (taken || (blocked && blocked (mx, my)))
         continue;
 
       monsters.push_back (CreateMonster (*tmpl, mx, my, depth));

@@ -261,6 +261,12 @@ private:
     int joinAt = 0;
     /** Kept for the late placement of a pending participant.  */
     std::string entryDir;
+    /** The spot this participant walked in at (the gate mouth or the
+        first room's centre), before any ring scan or duel spacing moved
+        them off it.  A co-op run clears its spawn around these, so a
+        party coming in through one gate clears one patch, not one per
+        head (ENGINE_BATCH item 18).  */
+    int anchorX = 0, anchorY = 0;
     std::string exitGate;  /* direction of exit gate, or "" */
     /** Damage dealt to other participants (duels only).  Deliberately NOT
         part of `damageDealt`: the co-op pools split by damage dealt to
@@ -472,6 +478,10 @@ private:
   /** Walks in every pending participant whose join index the log has just
       reached (spec section 12).  Logs nothing and moves no turn.  */
   void ActivateDue ();
+
+  /** Spawns the share of monsters a seat filled mid-run brings
+      (ENGINE_BATCH item 18).  Called by ActivateDue after a placement.  */
+  void SpawnReinforcements ();
 
   /**
    * Duel spawn spacing (pvp spec section 2d): puts participant i on the
