@@ -264,6 +264,19 @@ directions (section 4c) each duellist holds one padded sight set a round,
 so each sends one flight of that size. If the relay finds that heavy, the
 lever is sampling contact at fewer sub-steps, not dropping the padding.
 
+**Padding to the map's bound (client protocol, 2026-12-02).** 197 is the
+open-field bound, but rooms are at most 8 by 7 and no tile of a generated
+map sees anywhere near it (across 18 maps: median 36, at most 86), so
+about 80% of each flight was padding. The frontend now pads to
+`N_TRAVEL * cap` elements, where `cap` is the most tiles any non-wall
+tile of the duel's map sees under the sight predicate above. It is a
+function of the public map only, constant for the whole duel, and never
+depends on where either duellist stands, so set sizes and the work per
+flight still say nothing. Both clients compute it, the first two flights
+carry it, and a mismatch stops the duel as a client version mismatch.
+The GSP never sees an exchange, so this needs no `RULES_VERSION` bump;
+the PSI_Cpp vectors keep the open-field size. Frontend PR #21.
+
 ### 4b. Randomness and binding
 
 All of a duellist's randomness for the round's exchange (blinding scalars,
