@@ -27,6 +27,9 @@ private:
   std::string genesisHash = "";
   std::string dungeonId = "";
 
+  /** This network's feature switches (SPEC_chests.md section 7).  */
+  Features features;
+
 protected:
 
   void SetupSchema (xaya::SQLiteDatabase& db) override;
@@ -68,6 +71,12 @@ public:
    * Used to seed segment 0 and included in game state for verification.
    */
   void SetDungeonId (const std::string& id);
+
+  /**
+   * Sets the network's feature switches.  Every node of one network must
+   * use the same values, like the genesis block.
+   */
+  void SetFeatures (const Features& f) { features = f; }
 
   /** Returns the dungeon ID.  */
   const std::string& GetDungeonId () const { return dungeonId; }

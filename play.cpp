@@ -38,6 +38,7 @@
  */
 
 #include "dungeongame.hpp"
+#include "chests.hpp"
 #include "dungeonai.hpp"
 #include "dungeon.hpp"
 #include "combat.hpp"
@@ -297,8 +298,10 @@ ParseStatsJson (const Json::Value& s)
  *         "potions":3,"entry_direction":"",
  *         "constraints":[{"x":0,"y":6,"direction":"west"}]}
  *      Optional: "exit_direction" (head for that gate rather than the
- *      nearest) and "collect_gold" (pick up every reachable pile of gold
- *      coins on the way).
+ *      nearest), "collect_gold" (pick up every reachable pile of gold
+ *      coins on the way) and "chest_anchor" (the visit's chest anchor,
+ *      SPEC_chests.md: walk onto every chest first; the output then lists
+ *      them under "chests" with whether each was reached).
  */
 int
 RunSolve (int argc, char** argv)
@@ -314,6 +317,7 @@ RunSolve (int argc, char** argv)
   /* The visit's run salt (`run_salt` in getvisitinfo / active_visit).
      Without it the run is the unsalted one, which no live visit plays.  */
   std::string runSalt;
+  std::string chestAnchor;
 
   if (argc > 2 && argv[2][0] == '{')
     {
@@ -335,6 +339,7 @@ RunSolve (int argc, char** argv)
       exitDir = spec.get ("exit_direction", "").asString ();
       collectGold = spec.get ("collect_gold", false).asBool ();
       runSalt = spec.get ("run_salt", "").asString ();
+      chestAnchor = spec.get ("chest_anchor", "").asString ();
 
       stats = ParseStatsJson (spec["stats"]);
 
@@ -355,9 +360,21 @@ RunSolve (int argc, char** argv)
     ParseGameArgs (argc, argv, 2, seed, depth, hp, maxHp, stats, potions,
                    &runSalt);
 
+  std::vector<rog::Chest> chests;
+  std::vector<std::pair<int, int>> waypoints;
+  if (!chestAnchor.empty ())
+    {
+      const auto map = constraints.empty ()
+          ? rog::Dungeon::Generate (seed, depth)
+          : rog::Dungeon::Generate (seed, depth, constraints);
+      chests = rog::ChestLayout (map, chestAnchor, entryDir, depth);
+      for (const auto& c : chests)
+        waypoints.emplace_back (c.x, c.y);
+    }
+
   const auto game = rog::PlayToGate (seed, depth, stats, hp, maxHp, potions,
                                      constraints, entryDir, exitDir,
-                                     collectGold, runSalt);
+                                     collectGold, runSalt, waypoints);
 
   Json::Value out (Json::objectValue);
   out["survived"] = game.HasSurvived ();
@@ -367,6 +384,21 @@ RunSolve (int argc, char** argv)
   out["hp_remaining"] = game.GetPlayerHp ();
   out["exit_gate"] = game.GetExitGate ();
   out["actions"] = rog::ActionLogToJson (game.GetActionLog ());
+  if (!chestAnchor.empty ())
+    {
+      Json::Value arr (Json::arrayValue);
+      for (const auto& c : chests)
+        {
+          Json::Value cj (Json::objectValue);
+          cj["i"] = c.index;
+          cj["x"] = c.x;
+          cj["y"] = c.y;
+          cj["item"] = c.itemId;
+          cj["reached"] = game.HasVisited (0, c.x, c.y);
+          arr.append (cj);
+        }
+      out["chests"] = arr;
+    }
 
   Json::StreamWriterBuilder writer;
   writer["indentation"] = "";

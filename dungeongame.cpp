@@ -543,6 +543,63 @@ DungeonGame::ReseedForRound ()
 }
 
 void
+DungeonGame::MarkVisited (const int i)
+{
+  if (mode != Mode::Coop)
+    return;
+  auto& p = players[i];
+  if (p.x < 0 || p.x >= Dungeon::WIDTH || p.y < 0 || p.y >= Dungeon::HEIGHT)
+    return;
+  if (p.visited.empty ())
+    p.visited.assign (Dungeon::WIDTH * Dungeon::HEIGHT, 0);
+  p.visited[p.y * Dungeon::WIDTH + p.x] = 1;
+}
+
+void
+DungeonGame::MarkAllVisited ()
+{
+  for (size_t i = 0; i < players.size (); i++)
+    if (IsActive (i))
+      MarkVisited (i);
+}
+
+bool
+DungeonGame::HasVisited (const int i, const int x, const int y) const
+{
+  if (i < 0 || i >= static_cast<int> (players.size ()))
+    return false;
+  const auto& v = players[i].visited;
+  if (v.empty () || x < 0 || x >= Dungeon::WIDTH
+        || y < 0 || y >= Dungeon::HEIGHT)
+    return false;
+  return v[y * Dungeon::WIDTH + x] != 0;
+}
+
+std::pair<int, int>
+EntryPoint (const Dungeon& dungeon, const std::string& entryDir)
+{
+  /* Gate entry: the tile one step inward from that gate.  */
+  if (!entryDir.empty ())
+    for (const auto& gate : dungeon.GetGates ())
+      if (gate.direction == entryDir)
+        {
+          int cx = gate.x;
+          int cy = gate.y;
+          if (entryDir == "north") cy += 1;
+          else if (entryDir == "south") cy -= 1;
+          else if (entryDir == "east") cx -= 1;
+          else if (entryDir == "west") cx += 1;
+          return {cx, cy};
+        }
+
+  /* Room-centre spawn.  */
+  const auto& rooms = dungeon.GetRooms ();
+  if (!rooms.empty ())
+    return {rooms[0].centerX (), rooms[0].centerY ()};
+  return {Dungeon::WIDTH / 2, Dungeon::HEIGHT / 2};
+}
+
+void
 DungeonGame::PlacePlayer (const int i, const std::string& entryDir,
                           const bool late)
 {
@@ -572,40 +629,9 @@ DungeonGame::PlacePlayer (const int i, const std::string& entryDir,
       return false;
     };
 
-  /* Gate entry: the tile one step inward from that gate.  */
-  int cx = 0, cy = 0;
-  bool fromGate = false;
-  if (!entryDir.empty ())
-    {
-      for (const auto& gate : dungeon.GetGates ())
-        if (gate.direction == entryDir)
-          {
-            cx = gate.x;
-            cy = gate.y;
-            if (entryDir == "north") cy += 1;
-            else if (entryDir == "south") cy -= 1;
-            else if (entryDir == "east") cx -= 1;
-            else if (entryDir == "west") cx += 1;
-            fromGate = true;
-            break;
-          }
-    }
-
-  if (!fromGate)
-    {
-      /* Room-centre spawn.  */
-      const auto& rooms = dungeon.GetRooms ();
-      if (!rooms.empty ())
-        {
-          cx = rooms[0].centerX ();
-          cy = rooms[0].centerY ();
-        }
-      else
-        {
-          cx = Dungeon::WIDTH / 2;
-          cy = Dungeon::HEIGHT / 2;
-        }
-    }
+  /* Gate entry: the tile one step inward from that gate; otherwise the
+     first room's centre (EntryPoint).  */
+  const auto [cx, cy] = EntryPoint (dungeon, entryDir);
 
   p.anchorX = cx;
   p.anchorY = cy;
@@ -952,6 +978,10 @@ DungeonGame::Build (const std::string& seed, const int depth,
       if (qty > 0)
         game.players[i].loot.push_back ({potionId, qty});
 
+  /* Where everyone walked in counts as stood on (chests; solo and co-op
+     only, MarkVisited ignores a duel).  */
+  game.MarkAllVisited ();
+
   return game;
 }
 
@@ -1061,6 +1091,8 @@ DungeonGame::ProcessAction (const int actor, const Action& action)
         return false;
       if (!ApplyActionEffects (actor, action))
         return false;
+      /* The mover's new tile, and an ally's after a swap.  */
+      MarkAllVisited ();
 
       actionLog.push_back (action);
       mergedLog.push_back ({actor, action});
@@ -1519,6 +1551,8 @@ DungeonGame::ApplyActionEffects (const int actor, const Action& action)
               }
             p.x = nx;
             p.y = ny;
+            /* Every tile crossed counts as stood on (chests).  */
+            MarkVisited (actor);
             if (ItemAt (nx, ny) != nullptr || TravelInterrupted (actor))
               break;
           }
@@ -1577,6 +1611,7 @@ DungeonGame::ActivateDue ()
          the round that is open, or of the next one if it just closed.  */
       p.pending = false;
       PlacePlayer (i, p.entryDir, true);
+      MarkVisited (i);
       SpawnReinforcements ();
     }
 }

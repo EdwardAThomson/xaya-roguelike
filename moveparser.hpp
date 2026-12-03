@@ -111,6 +111,11 @@ protected:
   /** Current block height.  */
   unsigned currentHeight;
 
+  /** The txid (or mvid) of the move being processed, "" if it carried
+      neither.  Read by moves that need it without it being part of their
+      own signature (the chest anchor, SPEC_chests.md section 2).  */
+  std::string currentTxid;
+
   virtual void ProcessRegister (const std::string& name) = 0;
   virtual void ProcessDiscover (const std::string& name, int depth,
                                  const std::string& txid,

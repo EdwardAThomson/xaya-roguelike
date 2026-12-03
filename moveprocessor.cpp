@@ -1,4 +1,5 @@
 #include "moveprocessor.hpp"
+#include "chests.hpp"
 #include "dungeon.hpp"
 #include "dungeongame.hpp"
 #include "hash.hpp"
@@ -363,6 +364,81 @@ SplitPool (const int64_t pool, const std::vector<int64_t>& damages)
     shares[remainders[k].second]++;
 
   return shares;
+}
+
+void
+MoveProcessor::StoreChestAnchor (const int64_t visitId,
+                                  const std::string& name)
+{
+  if (!features.ChestsActive (currentHeight))
+    return;
+
+  const std::string anchor
+      = ChestAnchor (visitId, name, currentTxid, currentHash);
+  sqlite3_stmt* stmt;
+  sqlite3_prepare_v2 (db,
+    "UPDATE `visit_participants` SET `chest_anchor` = ?3"
+    " WHERE `visit_id` = ?1 AND `name` = ?2",
+    -1, &stmt, nullptr);
+  sqlite3_bind_int64 (stmt, 1, visitId);
+  sqlite3_bind_text (stmt, 2, name.c_str (), -1, SQLITE_TRANSIENT);
+  sqlite3_bind_text (stmt, 3, anchor.c_str (), -1, SQLITE_TRANSIENT);
+  sqlite3_step (stmt);
+  sqlite3_finalize (stmt);
+}
+
+void
+MoveProcessor::PayChests (const DungeonGame& game, const int i,
+                           const std::string& name, const int64_t visitId,
+                           const int depth, const std::string& entryDir,
+                           SettledOutcome& outcome)
+{
+  if (!outcome.survived)
+    return;
+
+  std::string anchor;
+  sqlite3_stmt* stmt;
+  sqlite3_prepare_v2 (db,
+    "SELECT `chest_anchor` FROM `visit_participants`"
+    " WHERE `visit_id` = ?1 AND `name` = ?2",
+    -1, &stmt, nullptr);
+  sqlite3_bind_int64 (stmt, 1, visitId);
+  sqlite3_bind_text (stmt, 2, name.c_str (), -1, SQLITE_TRANSIENT);
+  if (sqlite3_step (stmt) == SQLITE_ROW
+        && sqlite3_column_type (stmt, 0) != SQLITE_NULL)
+    anchor = reinterpret_cast<const char*> (sqlite3_column_text (stmt, 0));
+  sqlite3_finalize (stmt);
+  if (anchor.empty ())
+    return;
+
+  for (const auto& c : ChestLayout (game.GetDungeon (), anchor, entryDir,
+                                    depth))
+    {
+      if (!game.HasVisited (i, c.x, c.y) || c.itemId.empty ())
+        continue;
+
+      /* Banked with the run's loot, through the same path as floor finds
+         (loot_claims, stacking, the bag cap).  */
+      outcome.lootDelta[c.itemId] += 1;
+
+      sqlite3_prepare_v2 (db,
+        "INSERT INTO `chest_claims`"
+        " (`visit_id`, `name`, `idx`, `x`, `y`, `item_id`)"
+        " VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        -1, &stmt, nullptr);
+      sqlite3_bind_int64 (stmt, 1, visitId);
+      sqlite3_bind_text (stmt, 2, name.c_str (), -1, SQLITE_TRANSIENT);
+      sqlite3_bind_int64 (stmt, 3, c.index);
+      sqlite3_bind_int64 (stmt, 4, c.x);
+      sqlite3_bind_int64 (stmt, 5, c.y);
+      sqlite3_bind_text (stmt, 6, c.itemId.c_str (), -1, SQLITE_TRANSIENT);
+      sqlite3_step (stmt);
+      sqlite3_finalize (stmt);
+
+      LOG (INFO) << name << " opened chest " << c.index << " at (" << c.x
+                 << ", " << c.y << ") in visit " << visitId << ": "
+                 << c.itemId;
+    }
 }
 
 void
@@ -1349,6 +1425,8 @@ MoveProcessor::ProcessVisit (const std::string& name,
   sqlite3_bind_int64 (stmt, 5, mode == "duel" ? stake : 0);
   sqlite3_step (stmt);
   sqlite3_finalize (stmt);
+  if (!duel)
+    StoreChestAnchor (visId, name);
 
   /* Hosting no longer waits (SPEC_multiplayer_coop.md section 12): a co-op
      run is active from the host's first step and plays as an ordinary run
@@ -1510,6 +1588,11 @@ MoveProcessor::ProcessJoin (const std::string& name, const int64_t visitId,
   sqlite3_bind_int64 (stmt, 6, inProgress ? -1 : 0);
   sqlite3_step (stmt);
   sqlite3_finalize (stmt);
+  /* The anchor is this `j` move's, also for a join in progress whose walk-in
+     position the host's next checkpoint pins later (SPEC_chests.md
+     section 2).  */
+  if (visitMode != "duel")
+    StoreChestAnchor (visitId, name);
 
   LOG (INFO) << "Player " << name << " joined visit " << visitId
              << ", entering from the " << entryDir << " gate"
@@ -2277,6 +2360,9 @@ MoveProcessor::ProcessSettle (const std::string& name,
         outcome.lootDelta[c.itemId] += c.quantity;
       for (const auto& fi : game.GetFinalInventory (i))
         outcome.finalInventory.push_back ({fi.rowid, fi.slot});
+      if (!isDuel)
+        PayChests (game, i, participants[i], visitId, segDepth,
+                   entryDirs[i], outcome);
 
       BankPlayerSettlement (participants[i], visitId, outcome, seg,
                             entryDirs[i]);
@@ -2732,6 +2818,7 @@ MoveProcessor::ProcessEnterChannel (const std::string& name,
   sqlite3_bind_int64 (stmt, 3, currentHeight);
   sqlite3_step (stmt);
   sqlite3_finalize (stmt);
+  StoreChestAnchor (visId, name);
 
   LOG (INFO) << name << " entered channel for segment " << seg
              << ", visit " << visId;
@@ -2910,6 +2997,7 @@ MoveProcessor::ApplySettlementBody (const std::string& name,
     outcome.lootDelta[c.itemId] += c.quantity;
   for (const auto& fi : game.GetFinalInventory ())
     outcome.finalInventory.push_back ({fi.rowid, fi.slot});
+  PayChests (game, 0, name, visitId, segDepth, entryDir, outcome);
   BankPlayerSettlement (name, visitId, outcome, seg, entryDir);
 
   /* Mark visit as completed.  */
@@ -3255,6 +3343,7 @@ MoveProcessor::PruneProvisionalSegment (const SegmentKey& seg)
              "DELETE FROM `visit_participants` WHERE `visit_id` = ?1",
              "DELETE FROM `visit_results` WHERE `visit_id` = ?1",
              "DELETE FROM `loot_claims` WHERE `visit_id` = ?1",
+             "DELETE FROM `chest_claims` WHERE `visit_id` = ?1",
              "DELETE FROM `visits` WHERE `id` = ?1",
            })
         {

@@ -149,11 +149,13 @@ add_executable (roguelike_tests
   tests/duel_tests.cpp
   tests/compact_actions_tests.cpp
   tests/travel_tests.cpp
+  tests/chest_parity_tests.cpp
   moveparser.cpp
   moveprocessor.cpp
   statejson.cpp
   dungeon.cpp
   dungeongame.cpp
+  chests.cpp
   dungeonai.cpp
   monsters.cpp
   combat.cpp
@@ -185,6 +187,7 @@ add_executable (roguelike-play
   play.cpp
   dungeon.cpp
   dungeongame.cpp
+  chests.cpp
   dungeonai.cpp
   monsters.cpp
   combat.cpp
@@ -238,6 +241,7 @@ if (XAYAGAME_FOUND AND XAYAUTIL_FOUND)
     statejson.cpp
     dungeon.cpp
     dungeongame.cpp
+    chests.cpp
     monsters.cpp
     combat.cpp
     items.cpp

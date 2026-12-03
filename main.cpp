@@ -44,6 +44,11 @@ DEFINE_string (genesis_hash, "",
                "block hash (hex) at the genesis height"
                " (empty accepts any block at that height)");
 
+DEFINE_int64 (chests_height, 0,
+              "block height from which public treasure chests are on"
+              " (docs/SPEC_chests.md); negative for never.  A network"
+              " parameter: every node of one network must use the same"
+              " value");
 DEFINE_string (dungeon_id, "",
                "unique identifier for this game world instance"
                " (different IDs produce different worlds)");
@@ -118,6 +123,9 @@ main (int argc, char** argv)
   logic.SetGenesisBlock (FLAGS_genesis_height, FLAGS_genesis_hash);
   if (!FLAGS_dungeon_id.empty ())
     logic.SetDungeonId (FLAGS_dungeon_id);
+  rog::Features features;
+  features.chestsHeight = FLAGS_chests_height;
+  logic.SetFeatures (features);
 
   RogInstanceFactory fact (logic);
   config.InstanceFactory = &fact;

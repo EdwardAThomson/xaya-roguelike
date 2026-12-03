@@ -32,6 +32,7 @@ wallet; the world resets on redeploy and daily). See `docs/DEPLOY.md`.
 - [x] Deterministic winning-run generator (`roguelike-play --solve`) for proofs/tests
 - [x] Hosted sandbox deployment: single-origin move proxy with GSP read relay, Caddy behind a Cloudflare Tunnel, systemd (native or containerized) (`docs/DEPLOY.md`)
 - [x] Temporary claim-token demo auth (proxy-layer, `ROG_REQUIRE_CLAIM_TOKEN`); removed for production in favour of wallet signing
+- [x] Public treasure chests, layer 1 (`docs/SPEC_chests.md`): 1 to 3 per participant per solo or co-op run, reached in the replay and banked on survival; `--chests_height` per-network switch, `features` in `getcurrentstate`, BANKING_VERSION 6. VRF contents and sealed-slot trading (layers 2 and 3) not built
 
 ## Next: multiplayer channels
 

@@ -67,8 +67,10 @@ PlayToGate (const std::string& seed, const int depth,
             const DungeonGame::PotionList& potions,
             const std::vector<Gate>& constraints, const std::string& entryDir,
             const std::string& exitDir, const bool collectGold,
-            const std::string& runSalt)
+            const std::string& runSalt,
+            const std::vector<std::pair<int, int>>& waypoints)
 {
+  size_t nextWaypoint = 0;
   auto game = DungeonGame::Create (seed, depth, stats, hp, maxHp, potions,
                                    constraints, entryDir, {}, runSalt);
 
@@ -116,8 +118,15 @@ PlayToGate (const std::string& seed, const int depth,
             continue;
         }
 
+      /* Tick off a waypoint we are standing on.  */
+      while (nextWaypoint < waypoints.size ()
+               && waypoints[nextWaypoint].first == px
+               && waypoints[nextWaypoint].second == py)
+        nextWaypoint++;
+      const bool waypointLeft = nextWaypoint < waypoints.size ();
+
       /* On the gate: exit (a gold run first checks nothing is left).  */
-      if (!collectGold && px == gateX && py == gateY)
+      if (!collectGold && !waypointLeft && px == gateX && py == gateY)
         {
           game.ProcessAction ({Action::Type::EnterGate});
           break;
@@ -156,12 +165,22 @@ PlayToGate (const std::string& seed, const int depth,
                 }
             }
         }
+      if (waypointLeft)
+        {
+          tx = waypoints[nextWaypoint].first;
+          ty = waypoints[nextWaypoint].second;
+        }
       if (px == gateX && py == gateY && tx == gateX && ty == gateY)
         {
           game.ProcessAction ({Action::Type::EnterGate});
           break;
         }
       auto [sx, sy] = BfsStepToward (game, px, py, tx, ty);
+      if (sx == 0 && sy == 0 && waypointLeft)
+        {
+          nextWaypoint++;
+          continue;
+        }
       if (sx == 0 && sy == 0 && (tx != gateX || ty != gateY))
         {
           unreachable.insert ({tx, ty});

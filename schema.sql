@@ -163,6 +163,11 @@ CREATE TABLE IF NOT EXISTS `visit_participants` (
   -- confirm's length.  Canonical participant order is this column, then
   -- `name`, so a late joiner never renumbers anyone already in the log.
   `joined_at_action` INTEGER NOT NULL DEFAULT 0,
+  -- What this participant's treasure chests derive from (SPEC_chests.md
+  -- section 2): SHA-256 of the visit, the name, and the txid and block hash
+  -- of the move that put them in the visit.  NULL = no chests: a duel, or a
+  -- move below the network's chest activation height.
+  `chest_anchor`  TEXT NULL,
   PRIMARY KEY (`visit_id`, `name`)
 );
 
@@ -193,6 +198,19 @@ CREATE TABLE IF NOT EXISTS `loot_claims` (
 
 CREATE INDEX IF NOT EXISTS `loot_claims_by_visit`
     ON `loot_claims` (`visit_id`);
+
+-- CHEST CLAIMS: treasure chests banked from completed visits
+-- (SPEC_chests.md section 6).  Provenance only: the item itself is banked
+-- through `loot_claims` and the inventory like any other find.
+CREATE TABLE IF NOT EXISTS `chest_claims` (
+  `visit_id`  INTEGER NOT NULL,
+  `name`      TEXT NOT NULL,
+  `idx`       INTEGER NOT NULL,
+  `x`         INTEGER NOT NULL,
+  `y`         INTEGER NOT NULL,
+  `item_id`   TEXT NOT NULL,
+  PRIMARY KEY (`visit_id`, `name`, `idx`)
+);
 
 -- SETTLE CONFIRMS: multiplayer settlement consent (SPEC_multiplayer_coop.md
 -- section 7).  A participant's `sc` move records the hash of the merged
