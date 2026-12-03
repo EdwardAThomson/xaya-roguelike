@@ -101,6 +101,49 @@ TEST_F (MoveProcessorTests, RegisterValid)
     "SELECT `in_channel` FROM `players` WHERE `name` = 'alice'"), 0);
 }
 
+TEST_F (MoveProcessorTests, RegisterNameRule)
+{
+  /* What is allowed: ASCII letters, digits, '_', '-', '.', up to
+     MAX_PLAYER_NAME_BYTES bytes.  */
+  const std::vector<std::string> good = {
+    "a", "alice", "Alice", "bot_7", "m1700000000_3", "ui-abc123", "a.b",
+    std::string (MAX_PLAYER_NAME_BYTES, 'x'),
+  };
+  for (const auto& n : good)
+    {
+      EXPECT_TRUE (IsValidPlayerName (n)) << n;
+      RegisterPlayer (n);
+    }
+  EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `players`"),
+             static_cast<int> (good.size ()));
+
+  /* What is not: markup, quotes, spaces, control characters, anything
+     outside ASCII (look-alikes, zero-width and direction marks included),
+     the empty name, and one byte too long.  */
+  const std::vector<std::string> bad = {
+    "",
+    std::string (MAX_PLAYER_NAME_BYTES + 1, 'x'),
+    "<img src=x onerror=alert(1)>",
+    "a<b", "a>b", "a&b", "a\"b", "a'b", "a`b", "a b", " alice", "alice ",
+    "a/b", "a\\b", "a=b", "a;b", "a:b", "a,b", "a@b", "a#b", "a%b",
+    "a\tb", "a\nb", std::string ("a\0b", 3), "a\x7f" "b",
+    "al\xd1\x96" "ce",          /* Cyrillic i in place of the Latin one */
+    "alice\xe2\x80\x8b",        /* zero-width space */
+    "\xe2\x80\xae" "ecila",     /* right-to-left override */
+    "\xc3\xa9",                 /* e acute */
+    "\xff",                     /* not UTF-8 at all */
+  };
+  for (const auto& n : bad)
+    {
+      EXPECT_FALSE (IsValidPlayerName (n)) << n;
+      RegisterPlayer (n);
+    }
+  EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `players`"),
+             static_cast<int> (good.size ()));
+  EXPECT_EQ (QueryInt ("SELECT COUNT(*) FROM `inventory`"),
+             3 * static_cast<int> (good.size ()));
+}
+
 TEST_F (MoveProcessorTests, RegisterStartingItems)
 {
   RegisterPlayer ("alice");
