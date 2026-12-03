@@ -300,8 +300,9 @@ ParseStatsJson (const Json::Value& s)
  *      Optional: "exit_direction" (head for that gate rather than the
  *      nearest), "collect_gold" (pick up every reachable pile of gold
  *      coins on the way) and "chest_anchor" (the visit's chest anchor,
- *      SPEC_chests.md: walk onto every chest first; the output then lists
- *      them under "chests" with whether each was reached).
+ *      SPEC_chests.md: walk onto every chest first, unless
+ *      "walk_to_chests" is false; the output then lists them under
+ *      "chests" with whether each was reached).
  */
 int
 RunSolve (int argc, char** argv)
@@ -318,6 +319,7 @@ RunSolve (int argc, char** argv)
      Without it the run is the unsalted one, which no live visit plays.  */
   std::string runSalt;
   std::string chestAnchor;
+  bool walkToChests = true;
 
   if (argc > 2 && argv[2][0] == '{')
     {
@@ -340,6 +342,7 @@ RunSolve (int argc, char** argv)
       collectGold = spec.get ("collect_gold", false).asBool ();
       runSalt = spec.get ("run_salt", "").asString ();
       chestAnchor = spec.get ("chest_anchor", "").asString ();
+      walkToChests = spec.get ("walk_to_chests", true).asBool ();
 
       stats = ParseStatsJson (spec["stats"]);
 
@@ -368,8 +371,9 @@ RunSolve (int argc, char** argv)
           ? rog::Dungeon::Generate (seed, depth)
           : rog::Dungeon::Generate (seed, depth, constraints);
       chests = rog::ChestLayout (map, chestAnchor, entryDir, depth);
-      for (const auto& c : chests)
-        waypoints.emplace_back (c.x, c.y);
+      if (walkToChests)
+        for (const auto& c : chests)
+          waypoints.emplace_back (c.x, c.y);
     }
 
   const auto game = rog::PlayToGate (seed, depth, stats, hp, maxHp, potions,
