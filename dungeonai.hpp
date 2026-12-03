@@ -34,7 +34,9 @@ std::pair<int, int> BfsStepToward (const DungeonGame& game,
  * side of the segment the player comes out on; `collectGold` detours to
  * every reachable pile of gold coins first, so a test can earn gold.
  * `runSalt` is NOT a knob: it must be the visit's RunSalt, as for the
- * replay.
+ * replay.  `waypoints` are tiles to walk onto, in order, before heading
+ * for the gate (a chest run, SPEC_chests.md); one found unreachable is
+ * skipped.
  */
 DungeonGame PlayToGate (const std::string& seed, int depth,
                         const PlayerStats& stats, int hp, int maxHp,
@@ -43,7 +45,9 @@ DungeonGame PlayToGate (const std::string& seed, int depth,
                         const std::string& entryDir = "",
                         const std::string& exitDir = "",
                         bool collectGold = false,
-                        const std::string& runSalt = "");
+                        const std::string& runSalt = "",
+                        const std::vector<std::pair<int, int>>& waypoints
+                            = {});
 
 /** Serializes a dungeon action log into the JSON proof the xc move carries. */
 Json::Value ActionLogToJson (const std::vector<Action>& actions);

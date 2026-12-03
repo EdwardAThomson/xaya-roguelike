@@ -268,7 +268,9 @@ MoveParser::ProcessOne (const Json::Value& obj)
       return;
     }
 
+  currentTxid = txid;
   HandleOperation (name, txid, mv);
+  currentTxid.clear ();
 }
 
 void

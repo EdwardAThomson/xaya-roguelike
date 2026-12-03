@@ -144,8 +144,15 @@ constexpr int RULES_VERSION = 4;
  *      unchanged, but a client projecting a run's worth from the solo
  *      count would now be wrong, which is what this number is for.  The
  *      replay side of the same change is RULES_VERSION 4.
+ *   6  Public treasure chests (SPEC_chests.md, layer 1).  Each participant
+ *      of a solo or co-op run who walked in at or above the network's
+ *      --chests_height carries a chest anchor, and a survived settlement
+ *      banks one item for every one of their chests the replay shows them
+ *      standing on, through the ordinary loot path.  The replay itself is
+ *      untouched (chests draw nothing and block nothing), so no pinned
+ *      vector moves and RULES_VERSION does not move.
  */
-constexpr int BANKING_VERSION = 5;
+constexpr int BANKING_VERSION = 6;
 
 } // namespace rog
 

@@ -1,6 +1,7 @@
 #ifndef ROG_STATEJSON_HPP
 #define ROG_STATEJSON_HPP
 
+#include "features.hpp"
 #include "segmentkey.hpp"
 
 #include <json/json.h>
@@ -22,10 +23,13 @@ private:
 
   sqlite3* db;
 
+  /** The network's feature switches, reported by FullState.  */
+  Features features;
+
 public:
 
-  explicit StateJsonExtractor (sqlite3* d)
-    : db(d)
+  explicit StateJsonExtractor (sqlite3* d, const Features& f = Features ())
+    : db(d), features(f)
   {}
 
   /**

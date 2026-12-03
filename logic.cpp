@@ -100,7 +100,7 @@ RoguelikeLogic::UpdateState (xaya::SQLiteDatabase& db,
       sqlite3_finalize (stmt);
 
       MoveProcessor proc (handle, height, nextVisId,
-                          blockData["block"]["hash"].asString ());
+                          blockData["block"]["hash"].asString (), features);
       proc.ProcessAll (blockData["moves"]);
 
       /* Persist the counter for the next block.  */
@@ -120,7 +120,7 @@ RoguelikeLogic::GetStateAsJson (const xaya::SQLiteDatabase& db)
 {
   return db.ReadDatabase ([&] (sqlite3* handle)
     {
-      return StateJsonExtractor (handle).FullState ();
+      return StateJsonExtractor (handle, features).FullState ();
     });
 }
 
@@ -138,7 +138,7 @@ RoguelikeLogic::GetCustomStateData (xaya::Game& game, const StateCallback& cb)
         {
           return db.ReadDatabase ([&] (sqlite3* handle)
             {
-              const StateJsonExtractor ext (handle);
+              const StateJsonExtractor ext (handle, features);
               return cb (ext);
             });
         });

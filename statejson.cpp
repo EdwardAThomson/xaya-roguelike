@@ -199,7 +199,7 @@ StateJsonExtractor::GetPlayerInfo (const std::string& name) const
   /* Check if player is currently in an active visit.  */
   sqlite3_prepare_v2 (db,
     "SELECT v.`id`, v.`segment_x`, v.`segment_y`, v.`entry_direction`,"
-    " v.`started_hash`"
+    " v.`started_hash`, vp.`chest_anchor`"
     " FROM `visit_participants` vp"
     " JOIN `visits` v ON vp.`visit_id` = v.`id`"
     " WHERE vp.`name` = ?1"
@@ -222,6 +222,10 @@ StateJsonExtractor::GetPlayerInfo (const std::string& name) const
         av["run_salt"] = RunSalt (
             sqlite3_column_int64 (stmt, 0),
             reinterpret_cast<const char*> (sqlite3_column_text (stmt, 4)));
+      /* What this player's chests derive from (SPEC_chests.md).  */
+      if (sqlite3_column_type (stmt, 5) != SQLITE_NULL)
+        av["chest_anchor"] = reinterpret_cast<const char*> (
+            sqlite3_column_text (stmt, 5));
       res["active_visit"] = av;
     }
   else
@@ -516,8 +520,10 @@ StateJsonExtractor::GetVisitInfo (const int64_t visitId) const
   Json::Value participants (Json::arrayValue);
   Json::Value entryDirs (Json::objectValue);
   Json::Value joinedAt (Json::objectValue);
+  Json::Value chestAnchors (Json::objectValue);
   sqlite3_prepare_v2 (db,
-    "SELECT `name`, COALESCE(`entry_direction`, ''), `joined_at_action`"
+    "SELECT `name`, COALESCE(`entry_direction`, ''), `joined_at_action`,"
+    " `chest_anchor`"
     " FROM `visit_participants`"
     " WHERE `visit_id` = ?1 ORDER BY `joined_height`, `name`",
     -1, &stmt, nullptr);
@@ -539,11 +545,42 @@ StateJsonExtractor::GetVisitInfo (const int64_t visitId) const
          everyone not pending.  */
       joinedAt[pName] = static_cast<Json::Int64> (
           sqlite3_column_int64 (stmt, 2));
+      /* Each participant's chest anchor (SPEC_chests.md section 2), for
+         those who have one: a client draws everyone's chests from it.  */
+      if (sqlite3_column_type (stmt, 3) != SQLITE_NULL)
+        chestAnchors[pName] = reinterpret_cast<const char*> (
+            sqlite3_column_text (stmt, 3));
     }
   sqlite3_finalize (stmt);
   res["participants"] = participants;
   res["entry_directions"] = entryDirs;
   res["joined_at"] = joinedAt;
+  res["chest_anchors"] = chestAnchors;
+
+  /* Chests banked at settlement (SPEC_chests.md section 6).  */
+  Json::Value chests (Json::objectValue);
+  sqlite3_prepare_v2 (db,
+    "SELECT `name`, `idx`, `x`, `y`, `item_id` FROM `chest_claims`"
+    " WHERE `visit_id` = ?1 ORDER BY `name`, `idx`",
+    -1, &stmt, nullptr);
+  sqlite3_bind_int64 (stmt, 1, visitId);
+  while (sqlite3_step (stmt) == SQLITE_ROW)
+    {
+      const std::string pName
+          = reinterpret_cast<const char*> (sqlite3_column_text (stmt, 0));
+      Json::Value c (Json::objectValue);
+      c["i"] = static_cast<Json::Int64> (sqlite3_column_int64 (stmt, 1));
+      c["x"] = static_cast<Json::Int64> (sqlite3_column_int64 (stmt, 2));
+      c["y"] = static_cast<Json::Int64> (sqlite3_column_int64 (stmt, 3));
+      c["item"] = reinterpret_cast<const char*> (
+          sqlite3_column_text (stmt, 4));
+      if (!chests.isMember (pName))
+        chests[pName] = Json::Value (Json::arrayValue);
+      chests[pName].append (c);
+    }
+  sqlite3_finalize (stmt);
+  if (!chests.empty ())
+    res["chests"] = chests;
 
   /* Settlement confirms on file (spec section 7): name -> log hash.  The
      settling client polls this to learn when every other participant's
@@ -636,6 +673,17 @@ StateJsonExtractor::FullState () const
   rules["rules"] = RULES_VERSION;
   rules["banking"] = BANKING_VERSION;
   res["version"] = rules;
+
+  /* Per-network feature switches (SPEC_chests.md section 7), so a client
+     offers only what this network has.  */
+  Json::Value feat (Json::objectValue);
+  feat["chests"] = features.chestsHeight >= 0;
+  feat["chests_height"] = features.chestsHeight >= 0
+      ? Json::Value (static_cast<Json::Int64> (features.chestsHeight))
+      : Json::Value ();
+  feat["vrf_loot"] = false;
+  feat["sealed_trade"] = false;
+  res["features"] = feat;
 
   /* All players (summary).  */
   Json::Value players (Json::arrayValue);

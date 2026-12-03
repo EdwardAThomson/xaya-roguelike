@@ -9,6 +9,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rog
@@ -88,6 +89,17 @@ std::string DuelCommitPreimage (int64_t visitId, int round, int participant,
  * standalone play.
  */
 std::string RunSalt (int64_t visitId, const std::string& blockHash);
+
+/**
+ * The tile a participant who walks in through `entryDir` is anchored at
+ * before any ring scan or duel spacing moves them: one tile inside that
+ * gate, or the first room's centre for "" (or a direction the map has no
+ * gate for).  A function of the map alone, so a late joiner's entry point,
+ * and the chests measured from it (SPEC_chests.md section 3), are known
+ * before they walk in.
+ */
+std::pair<int, int> EntryPoint (const Dungeon& dungeon,
+                                const std::string& entryDir);
 
 /** SHA-256 hex of DuelCommitPreimage: what a `commit` entry carries.  */
 std::string DuelCommitHash (int64_t visitId, int round, int participant,
@@ -276,6 +288,11 @@ private:
         tie-break when a monster pass kills both duellists needs to know
         who died later (pvp spec section 5).  */
     int deathSeq = 0;
+    /** Every tile this participant has stood on while active, row-major
+        (SPEC_chests.md section 5): a chest is opened by standing on it.
+        Kept for solo and co-op runs only; it reads positions and draws
+        nothing, so it never changes a replay.  Empty until first marked.  */
+    std::vector<uint8_t> visited;
   };
 
   Dungeon dungeon;
@@ -431,6 +448,12 @@ private:
 
   /** Active participant occupying (x,y), or -1.  */
   int PlayerAt (int x, int y) const;
+
+  /** Records participant i's current tile in their visited set.  */
+  void MarkVisited (int i);
+
+  /** MarkVisited for every active participant.  */
+  void MarkAllVisited ();
 
   /** Recomputes a player's max HP from effective constitution.  */
   static void RecomputeMaxHp (PlayerState& p);
@@ -654,6 +677,14 @@ public:
   int GetTotalKills (int i) const { return players[i].totalKills; }
   const std::string& GetExitGate (int i) const { return players[i].exitGate; }
   int GetDamageDealt (int i) const { return players[i].damageDealt; }
+
+  /**
+   * Whether participant i has stood on (x, y) at any point while active:
+   * placed there on walking in, moved or swapped onto it, or crossed it
+   * in a travel (SPEC_chests.md section 5).  Solo and co-op only; always
+   * false in a duel.
+   */
+  bool HasVisited (int i, int x, int y) const;
   int GetXpPool () const { return xpPool; }
   int GetKillGoldPool () const { return killGoldPool; }
 

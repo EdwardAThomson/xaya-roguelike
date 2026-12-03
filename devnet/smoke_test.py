@@ -46,7 +46,7 @@ def unwrap (resp):
   return resp["data"] if isinstance (resp, dict) and "data" in resp else resp
 
 
-def solveRun (gsp, name, seg_x, seg_y):
+def solveRun (gsp, name, seg_x, seg_y, chests=None):
   """Generates a winning action proof for `name`'s active run on the
   segment at (`seg_x`, `seg_y`), driving the deterministic dungeon AI (roguelike-play
   --solve) with the exact effective stats / hp / potions / layout the GSP
@@ -76,6 +76,13 @@ def solveRun (gsp, name, seg_x, seg_y):
     # Every visit reseeds its monsters and loot (ENGINE_BATCH item 19).
     "run_salt": (p.get ("active_visit") or {}).get ("run_salt", ""),
   }
+  # Treasure chests (SPEC_chests.md): with chests=True the solver walks
+  # onto every one of this run's chests before the gate; with False it
+  # only reports which it happened to cross.
+  if chests is not None:
+    spec["chest_anchor"] = (p.get ("active_visit") or {}).get (
+        "chest_anchor", "")
+    spec["walk_to_chests"] = chests
   out = subprocess.run ([PLAY_BINARY, "--solve", json.dumps (spec)],
                         capture_output=True, text=True)
   return json.loads (out.stdout.strip ().splitlines ()[-1])
@@ -561,8 +568,27 @@ def main ():
         visits = resp2["data"] if "data" in resp2 else resp2
         visit_id = visits[0]["id"]
 
-        proof = solveRun (gsp, "alice", 1, 0)
+        # The network runs with chests on (the default --chests_height=0),
+        # so the run carries an anchor and the winning proof walks onto
+        # every chest before the gate (SPEC_chests.md).
+        feats = gsp.getcurrentstate ()["gamestate"]["features"]
+        assert feats["chests"] and feats["chests_height"] == 0, feats
+        assert not feats["vrf_loot"] and not feats["sealed_trade"], feats
+        anchor = unwrap (gsp.getplayerinfo ("alice"))["active_visit"].get (
+            "chest_anchor", "")
+        assert len (anchor) == 64, "run has no chest anchor"
+        bagBefore = {}
+        for it in unwrap (gsp.getplayerinfo ("alice"))["inventory"]:
+          bagBefore[it["item_id"]] = bagBefore.get (it["item_id"], 0) \
+              + it["quantity"]
+
+        proof = solveRun (gsp, "alice", 1, 0, chests=True)
         assert proof["survived"], "solver failed to win segment (1, 0)"
+        reached = [c for c in proof["chests"] if c["reached"]]
+        assert reached, "solver reached no chest: %s" % proof["chests"]
+        log.info ("Run has %d chest(s), solver reached %d: %s"
+                  % (len (proof["chests"]), len (reached),
+                     ", ".join (c["item"] for c in reached)))
         e.move ("p", "alice", json.dumps (
             {"g": {GAME_ID: {"xc": {"id": visit_id, "results": {
                 "survived": proof["survived"], "xp": proof["xp"],
@@ -576,6 +602,54 @@ def main ():
         seg = unwrap (gsp.getsegmentinfo (1, 0))
         assert seg["confirmed"], "segment (1, 0) should be confirmed after a win"
         log.info ("PASS: channel exited via gate, segment (1, 0) confirmed")
+
+        # The chests the replay shows her on are banked with the run.
+        vinfo = unwrap (gsp.getvisitinfo (visit_id))
+        banked = vinfo.get ("chests", {}).get ("alice", [])
+        assert sorted ((c["x"], c["y"], c["item"]) for c in banked) \
+            == sorted ((c["x"], c["y"], c["item"]) for c in reached), \
+            "chest claims %s do not match reached %s" % (banked, reached)
+        bagAfter = {}
+        for it in info["inventory"]:
+          bagAfter[it["item_id"]] = bagAfter.get (it["item_id"], 0) \
+              + it["quantity"]
+        for c in reached:
+          assert bagAfter.get (c["item"], 0) > bagBefore.get (c["item"], 0), \
+              "chest item %s not in the bag" % c["item"]
+        log.info ("PASS: %d chest(s) banked: %s"
+                  % (len (banked), ", ".join (c["item"] for c in banked)))
+
+        # === Test 6b: walking straight out opens nothing ===
+        log.info ("=== Test 6b: walk-out run banks no chest ===")
+        if info["segment"] != {"x": 1, "y": 0}:
+          e.move ("p", "alice", json.dumps (
+              {"g": {GAME_ID: {"t": {"dir": "east"}}}}))
+          e.generate (1)
+          time.sleep (1)
+        e.move ("p", "alice", json.dumps (
+            {"g": {GAME_ID: {"ec": {"x": 1, "y": 0}}}}))
+        e.generate (1)
+        time.sleep (1)
+        info = unwrap (gsp.getplayerinfo ("alice"))
+        assert info["in_channel"], "alice should be back in a run"
+        walkVid = info["active_visit"]["visit_id"]
+        walk = solveRun (gsp, "alice", 1, 0, chests=False)
+        assert walk["survived"], "solver failed the walk-out run"
+        crossed = [c for c in walk["chests"] if c["reached"]]
+        e.move ("p", "alice", json.dumps (
+            {"g": {GAME_ID: {"xc": {"id": walkVid, "results": {
+                "survived": walk["survived"], "xp": walk["xp"],
+                "gold": walk["gold"], "kills": walk["kills"]
+            }, "actions": walk["actions"]}}}}))
+        e.generate (1)
+        time.sleep (1)
+        vinfo = unwrap (gsp.getvisitinfo (walkVid))
+        assert vinfo["status"] == "completed", vinfo["status"]
+        banked = vinfo.get ("chests", {}).get ("alice", [])
+        assert len (banked) == len (crossed), \
+            "walk-out banked %s but crossed %s" % (banked, crossed)
+        log.info ("PASS: walk-out run banked %d chest(s) (crossed %d of %d)"
+                  % (len (banked), len (crossed), len (walk["chests"])))
 
         # === Test 7: Use health potion ===
         log.info ("=== Test 7: Use health potion ===")

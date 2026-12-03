@@ -1,5 +1,9 @@
 # VRF Private Loot Integration
 
+> Superseded by `docs/SPEC_chests.md` (public chests built as layer 1;
+> VRF contents and sealed-slot trading outlined there as layers 2 and 3).
+> Kept for its history.
+
 ## Overview
 
 This document designs the integration of player-held-VRF private loot (the

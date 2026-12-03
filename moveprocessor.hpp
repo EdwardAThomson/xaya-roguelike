@@ -2,6 +2,7 @@
 #define ROG_MOVEPROCESSOR_HPP
 
 #include "dungeongame.hpp"
+#include "features.hpp"
 #include "moveparser.hpp"
 
 #include <json/json.h>
@@ -95,6 +96,16 @@ private:
 
   /** Hash of the block being processed (see the constructor).  */
   const std::string currentHash;
+
+  /** This network's feature switches (SPEC_chests.md section 7).  */
+  const Features features;
+
+  /**
+   * Writes a participant's chest anchor (SPEC_chests.md section 2) when
+   * chests are active at this height.  Called by every move that adds a
+   * participant to a solo or co-op visit; never for a duel.
+   */
+  void StoreChestAnchor (int64_t visitId, const std::string& name);
 
   /** The run salt of a visit: its id and `started_hash` (RunSalt).  */
   std::string VisitRunSalt (int64_t visitId);
@@ -313,6 +324,17 @@ private:
   };
 
   /**
+   * Adds the chests participant i reached in a verified replay to their
+   * outcome's loot, and records them in `chest_claims` (SPEC_chests.md
+   * section 6).  Only on a survived outcome, and only for a participant
+   * with a chest anchor.  `entryDir` is the entry direction the replay
+   * placed them with.
+   */
+  void PayChests (const DungeonGame& game, int i, const std::string& name,
+                  int64_t visitId, int depth, const std::string& entryDir,
+                  SettledOutcome& outcome);
+
+  /**
    * Banks one player's replay-verified settlement outcome: final loadout
    * writeback, visit_results row, loot delta (on survival), the stats
    * update with death penalty and survival heal, death knock-back, and
@@ -419,8 +441,10 @@ public:
    * of its run salt (ENGINE_BATCH item 19).
    */
   MoveProcessor (sqlite3* d, unsigned height, int64_t& nextVisId,
-                 const std::string& blockHash = "")
-    : MoveParser(d, height), nextVisitId(nextVisId), currentHash(blockHash)
+                 const std::string& blockHash = "",
+                 const Features& f = Features ())
+    : MoveParser(d, height), nextVisitId(nextVisId), currentHash(blockHash),
+      features(f)
   {}
 
   /** Blocks before an open visit expires (not enough players joined).  */
