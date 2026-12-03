@@ -7,6 +7,22 @@ namespace rog
 {
 
 bool
+IsValidPlayerName (const std::string& name)
+{
+  if (name.empty () || name.size () > MAX_PLAYER_NAME_BYTES)
+    return false;
+  for (const unsigned char c : name)
+    {
+      const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9')
+                        || c == '_' || c == '-' || c == '.';
+      if (!ok)
+        return false;
+    }
+  return true;
+}
+
+bool
 PlayerExists (sqlite3* db, const std::string& name)
 {
   sqlite3_stmt* stmt;
@@ -323,6 +339,14 @@ MoveParser::HandleRegister (const std::string& name, const Json::Value& op)
   if (!op.isObject () || op.size () != 0)
     {
       LOG (WARNING) << "Invalid register move: " << op;
+      return;
+    }
+
+  if (!IsValidPlayerName (name))
+    {
+      LOG (WARNING) << "Refusing to register a name outside the allowed"
+                       " characters or length (" << name.size ()
+                    << " bytes)";
       return;
     }
 

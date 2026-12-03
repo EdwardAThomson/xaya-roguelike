@@ -146,7 +146,7 @@ a place, and several happen on the same segment over time.
 
 | Move | Format | Description |
 |------|--------|-------------|
-| Register | `{"r": {}}` | Create a new player |
+| Register | `{"r": {}}` | Create a new player. The name must be 1 to 32 characters of `A-Z a-z 0-9 _ - .`; any other name is ignored |
 | Discover | `{"d": {"depth": N, "dir": "east"}}` | Claim the neighbouring cell through that gate (`dir` required; `depth` is ignored, the GSP derives it from the coordinate) |
 | Travel | `{"t": {"dir": "east"}}` | Move to adjacent segment |
 | Enter Channel | `{"ec": {"x": X, "y": Y}}` | Start a dungeon session on the segment at that coordinate |

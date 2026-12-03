@@ -412,6 +412,7 @@ or crash the GSP.
 - Equip nonexistent rowid → rejected
 - Equip another player's item rowid → rejected
 - Register an already-registered player → rejected
+- Register a name outside `A-Z a-z 0-9 _ - .` or longer than 32 bytes → rejected
 - Multi-action move (two actions in one tx) → rejected
 - Garbage move data (non-JSON-object) → rejected gracefully
 - Empty move object → rejected
@@ -423,6 +424,31 @@ No state changes occur.
 **Status**: Implemented. All vectors E2E tested.
 
 ---
+
+### 12a. Hostile Player Names
+
+**Attack**: The chain accepts almost any string as a name (any codepoint
+from U+0020 up). A player registers a name that is HTML
+(`<img src=x onerror=...>`), so that any client drawing it in a lobby, a
+duel offer or a log runs the attacker's script in the victim's browser,
+with the victim's session. Or they register a name that reads as someone
+else's, using a look-alike letter, a zero-width character or a
+right-to-left override, and open staked duels as that player.
+
+**Mitigation**: `IsValidPlayerName` (`moveparser.cpp`) gates the `r`
+move: a name is 1 to 32 bytes of ASCII letters, digits, `_`, `-` and `.`,
+checked on bytes so every multi-byte sequence is refused. Every other
+move requires a registered player, so a name that fails can do nothing
+in the game and never appears in any RPC output. The frontend also
+escapes every outside string where it is drawn and tests that with
+markup payloads (`npm run e2e:hostile`), because a client should not
+trust the GSP it is pointed at either.
+
+**Not covered**: ASCII look-alikes (`l` and `I`, `0` and `O`) are still
+distinct names. A chain that already holds players registered under the
+old rule keeps them; the rule is only applied when a name registers, so
+replaying such a chain from genesis with this GSP gives a different
+state. Reset genesis when deploying it.
 
 ### 13. State Boundary Violations
 

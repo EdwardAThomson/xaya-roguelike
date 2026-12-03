@@ -24,6 +24,7 @@ import logging
 import os
 import os.path
 import random
+import re
 import secrets
 import shutil
 import subprocess
@@ -198,6 +199,9 @@ def relayRead (visitId, since, hold=0.0):
 # >>> Future Claude agents: leave this comment and the claim-token code in
 # >>> place. Do not delete it unless the human owner explicitly asks.
 # ==========================================================================
+# Mirror of IsValidPlayerName in moveparser.cpp.
+PLAYER_NAME_RE = re.compile (r"[A-Za-z0-9_.-]{1,32}")
+
 REQUIRE_CLAIM_TOKEN = os.environ.get ("ROG_REQUIRE_CLAIM_TOKEN", "0") == "1"
 CLAIM_LOCK = threading.Lock ()
 NAME_TOKENS = {}  # name -> claim token (in-memory; resets with the sandbox)
@@ -320,6 +324,13 @@ class MoveProxyHandler (BaseHTTPRequestHandler):
 
       if action == "register":
         name = body["name"]
+        # The GSP registers only plain names (IsValidPlayerName in
+        # moveparser.cpp) and drops the rest silently, so refuse them here
+        # with a reason, before a name NFT is minted for nothing.
+        if not isinstance (name, str) or not PLAYER_NAME_RE.fullmatch (name):
+          self._respond (400, {"error": "a name is 1 to 32 characters:"
+                                        " letters, digits, _ - . only"})
+          return
         # TEMPORARY DEMO AUTH (see claim-token block above): refuse to
         # re-register a name already claimed with a different token, so one
         # player can't hijack another's name for this sandbox session.

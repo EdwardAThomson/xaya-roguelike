@@ -14,6 +14,29 @@
 namespace rog
 {
 
+/** The longest name a player may register, in bytes.  */
+constexpr size_t MAX_PLAYER_NAME_BYTES = 32;
+
+/**
+ * Whether `name` may be registered as a player: 1 to
+ * MAX_PLAYER_NAME_BYTES bytes, each an ASCII letter, a digit, '_', '-' or
+ * '.'.
+ *
+ * The chain itself accepts almost anything as a name (any codepoint from
+ * U+0020 up), and a player's name is drawn by every client that meets
+ * them: in lobbies, on duel offers, in logs.  A name holding markup is an
+ * attack on those clients, and one holding look-alike, invisible or
+ * direction-changing characters is a way to pass for somebody else in a
+ * game where people stake gold on who they are duelling.  Rather than
+ * depend on every client escaping and disambiguating, such a name never
+ * becomes a player.  The check is on bytes, so every multi-byte UTF-8
+ * sequence is refused, and it reads no locale.
+ *
+ * It gates registration only.  Every other move requires a registered
+ * player, so a name that fails this can do nothing in the game.
+ */
+bool IsValidPlayerName (const std::string& name);
+
 /**
  * Checks whether a player with the given name exists in the database.
  */
